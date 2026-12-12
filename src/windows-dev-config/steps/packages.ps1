@@ -78,7 +78,7 @@ function Invoke-DevConfigUserUvFile {
     $script = Get-DevConfigUserUvScript -Remove:$Remove
     $shell = [IO.Path]::Combine([Environment]::GetFolderPath('System'), 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
-    $result = Invoke-DevConfigUserTool -Name $shell -Arguments @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -TimeoutSeconds 300
+    $result = Invoke-DevConfigUserTool -Name $shell -Arguments @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)
     if ($result.ExitCode -ne 0) {
         throw "uv cleanup in the user's folders failed ($($result.ExitCode)): $(([string]$result.Output).Trim())"
     }
@@ -244,6 +244,63 @@ function Remove-DevConfigNvm {
     foreach ($path in $uninstallers) {
         Invoke-DevConfigCleanupCommand -FilePath $path `
             -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') | Out-Null
+    }
+}
+
+# NVM's installer stores NVM_HOME and NVM_SYMLINK as expandable strings and adds %NVM_HOME%;%NVM_SYMLINK% to
+# PATH. Windows doesn't expand a variable inside PATH when that variable is itself an expandable string, so new
+# terminals can't find nvm or the node it selects. Plain strings expand, and the PATH entries NVM's uninstaller
+# removes stay as they are.
+$Script:DevConfigNvmEnvironmentKeys = [ordered]@{
+    Machine = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+    User    = 'HKCU:\Environment'
+}
+
+function Get-DevConfigNvmExpandableVariable {
+    param([System.Collections.IDictionary] $Keys = $Script:DevConfigNvmEnvironmentKeys)
+    foreach ($scope in $Keys.Keys) {
+        $item = Get-Item -LiteralPath $Keys[$scope] -ErrorAction SilentlyContinue
+        if (-not $item) { continue }
+        foreach ($name in @('NVM_HOME', 'NVM_SYMLINK')) {
+            if ($item.GetValueNames() -notcontains $name) { continue }
+            $value = [string]$item.GetValue($name, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            # A value that names another variable needs expanding itself, so it's left alone.
+            if ($item.GetValueKind($name) -eq [Microsoft.Win32.RegistryValueKind]::ExpandString -and $value -notmatch '%') {
+                [pscustomobject]@{ Scope = $scope; Name = $name; Value = $value }
+            }
+        }
+    }
+}
+
+function Test-DevConfigNvmInstalled {
+    param([System.Collections.IDictionary] $Keys = $Script:DevConfigNvmEnvironmentKeys)
+    foreach ($path in $Keys.Values) {
+        $item = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+        if ($item -and $item.GetValueNames() -contains 'NVM_HOME') { return $true }
+    }
+    return $false
+}
+
+# Not done until NVM is installed and current. Checks run before any install, and an NVM upgrade rewrites the
+# variables as expandable strings, so a pending install or upgrade must leave this step to run after it.
+function Test-DevConfigNvmPathVariables {
+    param(
+        [System.Collections.IDictionary] $Keys = $Script:DevConfigNvmEnvironmentKeys,
+        [string] $PackageId
+    )
+    if (-not (Test-DevConfigNvmInstalled -Keys $Keys) -or @(Get-DevConfigNvmExpandableVariable -Keys $Keys).Count -gt 0) {
+        return $false
+    }
+    return (-not $PackageId) -or (Test-DevConfigWingetPackageInstalled -Id $PackageId)
+}
+
+function Set-DevConfigNvmPathVariables {
+    if (-not (Test-DevConfigNvmInstalled)) {
+        throw "NVM_HOME isn't set, so NVM for Windows isn't installed yet. Re-run setup once it is."
+    }
+    # SetEnvironmentVariable writes a plain string and tells open windows that the environment changed.
+    foreach ($variable in @(Get-DevConfigNvmExpandableVariable)) {
+        [Environment]::SetEnvironmentVariable($variable.Name, $variable.Value, $variable.Scope)
     }
 }
 
@@ -568,6 +625,14 @@ function Invoke-PackagesPhase {
                     -Apply { param($Version) Install-DevConfigPythonRuntime -Version $Version } `
                     -ArgumentList @($package.PythonVersion)
             }
+        }
+        $nvm = @($selected | Where-Object { $_.Name -eq 'nvmForNode' })
+        if ($nvm.Count -gt 0) {
+            New-DevConfigStep -Name 'NvmPathVariables' -Description 'Let new terminals find nvm on PATH' -BestEffort `
+                -SkipIds (@(Get-DevConfigSkipId -Name 'NvmPathVariables') + (Get-DevConfigPackageSkipIds -Package $nvm[0])) `
+                -Check { param($Id) Test-DevConfigNvmPathVariables -PackageId $Id } `
+                -Apply { param($Id) Set-DevConfigNvmPathVariables } `
+                -ArgumentList @($nvm[0].Id)
         }
         foreach ($package in $selected) {
             foreach ($setting in @($package['Settings'] | Where-Object { $_ })) {
