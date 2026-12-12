@@ -27,6 +27,121 @@ $Script:DevConfigPhaseHeaderShown = $false
 $Script:DevConfigPhaseSteps       = $null
 # Notes collected during the run print with the final summary so they do not scroll away.
 $Script:DevConfigNotes            = @()
+# The phase file's base name, such as registry-system, prefixes step ids such as registry-system/Sudo.
+$Script:DevConfigPhaseName        = ''
+# -Skip ids. A step whose id is listed is never checked or applied.
+$Script:DevConfigSkip             = @()
+# While set, phases only report their step ids here; Invoke-DevConfigSteps stops them before any step runs.
+$Script:DevConfigSkipCatalog      = $null
+$Script:DevConfigSkipCatalogDone  = $false
+# Keep identical to bootstrap.ps1: a phase/step id such as registry-system/Sudo, or a WinGet id such as Git.Git.
+$Script:DevConfigSkipIdPattern    = '^(?:[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+|[a-z0-9][a-z0-9._+-]*)$'
+# A step that can only finish after Windows restarts sets this instead of failing; the run finishes the rest.
+$Script:DevConfigStepRestartPending = $null
+$Script:DevConfigRestartRequired    = $false
+$Script:DevConfigRestartPendingSteps = @()
+# True when Windows has restarted since a run asked for it, so another restart would not help.
+$Script:DevConfigAfterRestart       = $false
+# True when an earlier run asked for a restart that has not happened yet.
+$Script:DevConfigRestartRequestPending = $false
+# -Progress writes machine-readable events next to the run log; off by default.
+$Script:DevConfigProgress         = $false
+$Script:DevConfigProgressPath     = $null
+$Script:DevConfigRunId            = $null
+# Phase file base name, so step ids match the catalog's <phase>/<step> ids.
+$Script:DevConfigPhaseId          = ''
+
+# Shares read, write and delete so a reader polling the file never blocks the run, and retries
+# briefly when a reader opened it without sharing writes. Returns whether the bytes were written.
+function Write-DevConfigProgressBytes {
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [IO.FileMode] $Mode,
+        [byte[]] $Bytes = @()
+    )
+    for ($attempt = 1; $attempt -le 5; $attempt++) {
+        try {
+            $stream = [IO.FileStream]::new($Path, $Mode, [IO.FileAccess]::Write, [IO.FileShare]'ReadWrite, Delete')
+            try {
+                $stream.Write($Bytes, 0, $Bytes.Length)
+            } finally {
+                $stream.Dispose()
+            }
+            return $true
+        } catch [IO.DirectoryNotFoundException] {
+            Write-Verbose "Could not write the progress file: $($_.Exception.Message)"
+            return $false
+        } catch [IO.IOException] {
+            # A sharing violation clears as soon as the reader closes the file.
+            Start-Sleep -Milliseconds (50 * $attempt)
+        } catch {
+            Write-Verbose "Could not write the progress file: $($_.Exception.Message)"
+            return $false
+        }
+    }
+    Write-Verbose "Could not write the progress file: $Path stayed locked."
+    return $false
+}
+
+# Truncates the file on a fresh run and appends after the reboot, like the run log.
+function Start-DevConfigProgress {
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [switch] $Append
+    )
+    $mode = if ($Append) { [IO.FileMode]::Append } else { [IO.FileMode]::Create }
+    $Script:DevConfigProgressPath = if (Write-DevConfigProgressBytes -Path $Path -Mode $mode) { $Path } else { $null }
+}
+
+# One JSON object per line. Writing progress never fails the run.
+function Write-DevConfigProgress {
+    param(
+        [Parameter(Mandatory)] [string] $Event,
+        [System.Collections.IDictionary] $Data = @{}
+    )
+    if (-not $Script:DevConfigProgressPath) {
+        return
+    }
+    $record = [ordered]@{
+        v     = 1
+        ts    = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+        runId = $Script:DevConfigRunId
+        event = $Event
+    }
+    foreach ($key in $Data.Keys) {
+        $record[$key] = $Data[$key]
+    }
+    try {
+        $line = ($record | ConvertTo-Json -Compress -Depth 5) + "`n"
+        $null = Write-DevConfigProgressBytes -Path $Script:DevConfigProgressPath -Mode Append -Bytes ([Text.UTF8Encoding]::new($false).GetBytes($line))
+    } catch {
+        Write-Verbose "Could not write a progress event: $($_.Exception.Message)"
+    }
+}
+
+function Get-DevConfigStepId {
+    param(
+        [Parameter(Mandatory)] [string] $Name
+    )
+    if ($Script:DevConfigPhaseId) {
+        return "$Script:DevConfigPhaseId/$Name"
+    }
+    return $Name
+}
+
+# Generic .NET and PowerShell exceptions carry no useful HRESULT, so only specific ones are reported.
+function Get-DevConfigProgressFailure {
+    param(
+        [Parameter(Mandatory)] [string] $Id,
+        [Parameter(Mandatory)] [ValidateSet('flagged', 'failed')] [string] $Status,
+        [Parameter(Mandatory)] [System.Exception] $Exception
+    )
+    $failure = [ordered]@{ id = $Id; status = $Status; message = $Exception.Message }
+    if ($Exception.HResult -notin @(0, -2146233088, -2146233087)) {
+        $failure['hresult'] = '0x{0:X8}' -f $Exception.HResult
+    }
+    return $failure
+}
 
 function Write-DevConfigPhaseHeader {
     param(
@@ -40,7 +155,7 @@ function Write-DevConfigPhaseHeader {
 
 # The guard lets phases print early without a duplicate header.
 function Show-DevConfigPhaseHeader {
-    if ($Script:DevConfigPhaseHeaderShown -or -not $Script:DevConfigPhaseTitle) {
+    if ($Script:DevConfigPhaseHeaderShown -or -not $Script:DevConfigPhaseTitle -or $null -ne $Script:DevConfigSkipCatalog) {
         return
     }
     Write-DevConfigPhaseHeader -Index $Script:DevConfigPhaseIndex -Total $Script:DevConfigPhaseTotal -Title $Script:DevConfigPhaseTitle
@@ -68,6 +183,7 @@ function Save-DevConfigTally {
             TalliedSteps     = $Script:DevConfigTalliedSteps
             WarnedSteps      = ($Script:DevConfigWarnedSteps -join ',')
             TerminalBackedUp = @($TerminalBackedUp)
+            RunId            = $Script:DevConfigRunId
         }
         $state | ConvertTo-Json -Compress | Set-Content -LiteralPath $Path -Encoding UTF8
     } catch {
@@ -108,6 +224,10 @@ function Restore-DevConfigTally {
             }
         }
         $Script:DevConfigTally.Warned = $Script:DevConfigWarnedSteps.Count
+        # Keep one progress run id across the reboot.
+        if ($saved.PSObject.Properties['RunId'] -and $saved.RunId -is [string] -and $saved.RunId -match '^[0-9a-f]{32}$') {
+            $Script:DevConfigRunId = $saved.RunId
+        }
     } catch {
         Write-Warning "Could not restore setup progress after reboot: $($_.Exception.Message)"
     } finally {
@@ -124,6 +244,65 @@ function Show-DevConfigSilentSkipSummary {
     }
 }
 
+# -Skip arrives as an array from scripts and as one comma-separated string through -File relaunches.
+function ConvertTo-DevConfigSkipIds {
+    param(
+        [AllowNull()] [AllowEmptyCollection()] [string[]] $Skip
+    )
+    $ids = [Collections.Generic.List[string]]::new()
+    foreach ($id in @($Skip | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+        if ($id -notmatch $Script:DevConfigSkipIdPattern) {
+            throw "'$id' is not a -Skip id. Use ids such as registry-system/Sudo, fonts/CascadiaFonts, or a WinGet id such as Git.Git."
+        }
+        if ($ids -notcontains $id) {
+            $ids.Add($id)
+        }
+    }
+    return $ids.ToArray()
+}
+
+function Get-DevConfigSkipId {
+    param(
+        [Parameter(Mandatory)] [string] $Name
+    )
+    if ($Script:DevConfigPhaseName) {
+        return "$Script:DevConfigPhaseName/$Name"
+    }
+    return $Name
+}
+
+function Test-DevConfigSkipped {
+    param(
+        [AllowNull()] [AllowEmptyCollection()] [string[]] $Id
+    )
+    return @($Id | Where-Object { $_ -and $Script:DevConfigSkip -contains $_ }).Count -gt 0
+}
+
+function Get-DevConfigStepSkipIds {
+    param(
+        [Parameter(Mandatory)] $Step
+    )
+    $property = $Step.PSObject.Properties['SkipIds']
+    if ($property -and $property.Value) {
+        return @($property.Value)
+    }
+    return @(Get-DevConfigSkipId -Name $Step.Name)
+}
+
+# Phases call this before slow preparation, such as WinGet setup, that only their steps need.
+function Test-DevConfigStepsToRun {
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Steps
+    )
+    if ($null -ne $Script:DevConfigSkipCatalog) {
+        return $false
+    }
+    if ($Script:DevConfigSkip.Count -eq 0) {
+        return $true
+    }
+    return @($Steps | Where-Object { -not (Test-DevConfigSkipped -Id (Get-DevConfigStepSkipIds -Step $_)) }).Count -gt 0
+}
+
 function New-DevConfigStep {
     param(
         [Parameter(Mandatory)] [string] $Name,
@@ -131,8 +310,18 @@ function New-DevConfigStep {
         [Parameter(Mandatory)] [scriptblock] $Apply,
         [string] $Description = '',
         [object[]] $ArgumentList = @(),
-        [switch] $BestEffort
+        [switch] $BestEffort,
+        # -Skip ids that leave the whole step out; the default is <phase>/<Name>.
+        [string[]] $SkipIds,
+        # -Skip ids of settings the step applies itself; the step must leave skipped ones untouched.
+        [string[]] $SettingIds = @(),
+        # WinGet ids of the packages the step configures or cleans up; skipping one leaves the step out too.
+        [string[]] $PackageIds = @()
     )
+    if (-not $SkipIds) {
+        $SkipIds = @(Get-DevConfigSkipId -Name $Name)
+    }
+    $SkipIds = @(@($SkipIds) + @($PackageIds | Where-Object { $_ }) | Select-Object -Unique)
     # ArgumentList is passed positionally at call time, not captured by closure.
     [pscustomobject]@{
         Name         = $Name
@@ -141,6 +330,8 @@ function New-DevConfigStep {
         Apply        = $Apply
         ArgumentList = $ArgumentList
         BestEffort   = [bool]$BestEffort
+        SkipIds      = @($SkipIds)
+        SettingIds   = @($SettingIds)
     }
 }
 
@@ -188,6 +379,15 @@ function Add-DevConfigNote {
     $Script:DevConfigNotes += [pscustomobject]@{ Message = $Message; Warning = [bool]$Warning }
 }
 
+# Marks the current step as waiting for a restart: it is neither done nor flagged, and the run ends with "restart required".
+function Set-DevConfigStepRestartPending {
+    param(
+        [Parameter(Mandatory)] [string] $Reason
+    )
+    $Script:DevConfigStepRestartPending = $Reason
+    $Script:DevConfigRestartRequired = $true
+}
+
 # Allows unverified work to be flagged without failing the run when confirmation lags the apply action.
 function Set-DevConfigStepUnverified {
     param(
@@ -227,6 +427,31 @@ function Invoke-DevConfigSteps {
         $Steps = @($Steps | Where-Object { $Script:DevConfigPhaseSteps -contains $_.Name })
     }
 
+    if ($null -ne $Script:DevConfigSkipCatalog) {
+        foreach ($step in $Steps) {
+            $settingIds = $step.PSObject.Properties['SettingIds']
+            foreach ($id in @(Get-DevConfigStepSkipIds -Step $step) + @(if ($settingIds) { $settingIds.Value })) {
+                if ($id) { [void]$Script:DevConfigSkipCatalog.Add($id) }
+            }
+        }
+        $Script:DevConfigSkipCatalogDone = $true
+        throw 'The phase was stopped after listing its -Skip ids.'
+    }
+
+    # Skipped steps are never checked, so nothing they own is read or changed.
+    $skipped = @()
+    if ($Script:DevConfigSkip.Count -gt 0) {
+        $kept = @()
+        foreach ($step in $Steps) {
+            if (Test-DevConfigSkipped -Id (Get-DevConfigStepSkipIds -Step $step)) {
+                $skipped += $step
+            } else {
+                $kept += $step
+            }
+        }
+        $Steps = $kept
+    }
+
     # Fresh runs print before slow checks so the console shows why it is waiting.
     if (-not $Script:DevConfigResumed) {
         Show-DevConfigPhaseHeader
@@ -256,43 +481,70 @@ function Invoke-DevConfigSteps {
     $allAlreadyOk = -not ($checked | Where-Object { -not $_.AlreadyDone })
     if ($Script:DevConfigResumed -and $allAlreadyOk) {
         $Script:DevConfigSilentSkips += $checked.Count
+        foreach ($step in $skipped) {
+            Write-DevConfigProgress -Event 'step.end' -Data ([ordered]@{ id = Get-DevConfigStepId -Name $step.Name; status = 'skipped' })
+        }
+        foreach ($item in $checked) {
+            Write-DevConfigProgress -Event 'step.end' -Data ([ordered]@{ id = Get-DevConfigStepId -Name $item.Step.Name; status = 'alreadyOk' })
+        }
         return
     }
 
     Show-DevConfigSilentSkipSummary
     Show-DevConfigPhaseHeader
 
+    foreach ($step in $skipped) {
+        Write-Host "  - $($step.Name.PadRight(22)) skipped" -ForegroundColor DarkGray
+        Write-DevConfigProgress -Event 'step.end' -Data ([ordered]@{ id = Get-DevConfigStepId -Name $step.Name; status = 'skipped' })
+    }
+
     foreach ($item in $checked) {
         $step     = $item.Step
         $stepArgs = $step.ArgumentList
         $label    = $step.Name.PadRight(22)
+        $stepId   = Get-DevConfigStepId -Name $step.Name
 
         if ($item.AlreadyDone) {
             Write-Host "  $Script:DevConfigCheckMark $label already OK" -ForegroundColor DarkGray
+            Write-DevConfigProgress -Event 'step.end' -Data ([ordered]@{ id = $stepId; status = 'alreadyOk' })
             continue
         }
 
         # Print before slow apply work so the console shows current progress.
         $what = if ($step.Description) { $step.Description } else { $step.Name }
         Write-Host "  -> $what..." -ForegroundColor DarkCyan
+        Write-DevConfigProgress -Event 'step.start' -Data ([ordered]@{ id = $stepId; title = $what })
 
         # BestEffort steps flag and continue instead of blocking the whole run.
         $Script:DevConfigStepUnverified = $null
+        $Script:DevConfigStepRestartPending = $null
         try {
             & $step.Apply @stepArgs
-            if ($Script:DevConfigStepUnverified) {
+            if ($Script:DevConfigStepRestartPending) {
+                if ($Script:DevConfigRestartPendingSteps -notcontains $step.Name) {
+                    $Script:DevConfigRestartPendingSteps += $step.Name
+                }
+                Clear-DevConfigStepFlag -Name $step.Name
+                Write-Host "  ~ $label waiting for a restart" -ForegroundColor Yellow
+                Write-Host "    $Script:DevConfigStepRestartPending" -ForegroundColor DarkGray
+                Write-DevConfigProgress -Event 'step.end' -Data ([ordered]@{ id = $stepId; status = 'restartPending'; message = $Script:DevConfigStepRestartPending })
+            } elseif ($Script:DevConfigStepUnverified) {
                 Write-DevConfigStepFlag -Name $step.Name -Label $label -Message $Script:DevConfigStepUnverified
+                Write-DevConfigProgress -Event 'step.end' -Data ([ordered]@{ id = $stepId; status = 'flagged'; message = $Script:DevConfigStepUnverified })
             } elseif (-not [bool](& $step.Check @stepArgs)) {
                 throw "ran, but the follow-up check still says it isn't done."
             } else {
                 Set-DevConfigStepTally -Name $step.Name -State Done
                 Clear-DevConfigStepFlag -Name $step.Name
                 Write-Host "  $Script:DevConfigCheckMark $label done" -ForegroundColor Green
+                Write-DevConfigProgress -Event 'step.end' -Data ([ordered]@{ id = $stepId; status = 'changed' })
             }
         } catch {
             if ($step.BestEffort) {
                 Write-DevConfigStepFlag -Name $step.Name -Label $label -Message "$($_.Exception.Message) (best-effort step, continuing)"
+                Write-DevConfigProgress -Event 'step.end' -Data (Get-DevConfigProgressFailure -Id $stepId -Status flagged -Exception $_.Exception)
             } else {
+                Write-DevConfigProgress -Event 'step.end' -Data (Get-DevConfigProgressFailure -Id $stepId -Status failed -Exception $_.Exception)
                 throw
             }
         }

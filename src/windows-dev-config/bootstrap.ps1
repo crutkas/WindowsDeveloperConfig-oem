@@ -21,6 +21,19 @@
 
       & ([scriptblock]::Create((irm <url>))) -Workload winui
 
+  To leave out settings, steps, or packages, pass their ids (comma-separated or as an array):
+
+      & ([scriptblock]::Create((irm <url>))) -Action Full -Skip registry-system/Sudo,fonts/CascadiaDefaultFont,Microsoft.AzureCLI
+
+  Setup finishes everything that doesn't need a restart first. When something, such as WSL, still
+  needs one, it asks "Restart now? [Y/n]" if someone is at the console; otherwise it reports exit
+  code 3010. Either way, after the restart run the same command again; it picks up where it left off.
+  Callers that handle the restart themselves pass -NoRestart, which never restarts or asks. To let
+  setup restart and resume by itself, as for VMs and labs, pass -RestartWhenNeeded or set
+  $env:DEVCONFIG_RESTART_WHEN_NEEDED = '1' before a short-link one-liner:
+
+      & ([scriptblock]::Create((irm <url>))) -RestartWhenNeeded
+
   To run a standalone AI installer with its verified dependencies:
 
       & ([scriptblock]::Create((irm <url>))) -Scenario cuda
@@ -39,7 +52,12 @@ param(
     [ValidateSet('None', 'LlamaCpp', 'Ollama', 'Foundry')] [string] $AiRuntime = 'None',
     [switch] $RequireTriton,
     [switch] $PlanOnly,
-    [string] $ReportRoot
+    [string] $ReportRoot,
+    [switch] $Progress,
+    [switch] $NoWait,
+    [string[]] $Skip,
+    [switch] $RestartWhenNeeded,
+    [switch] $NoRestart
 )
 
 function Invoke-CalmOsBootstrap {
@@ -56,14 +74,27 @@ function Invoke-CalmOsBootstrap {
         [ValidateSet('None', 'LlamaCpp', 'Ollama', 'Foundry')] [string] $AiRuntime = 'None',
         [switch] $RequireTriton,
         [switch] $PlanOnly,
-        [string] $ReportRoot
+        [string] $ReportRoot,
+        [switch] $Progress,
+        [switch] $NoWait,
+        [string[]] $Skip,
+        [switch] $RestartWhenNeeded,
+        [switch] $NoRestart
     )
 
     $ErrorActionPreference = 'Stop'
     Set-StrictMode -Version Latest
 
-    # A child shell can inherit incompatible built-in modules from another PowerShell edition.
-    $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
+    # Elevated setup loads modules only from admin-owned folders: never the user's Documents or an inherited path,
+    # which a standard user could fill. Listing this edition's folders first also keeps the other edition's out.
+    # .NET calls only: no cmdlet runs (or is looked up on PATH or the old module path) before the reset, and the folders
+    # come from Windows, not from environment variables the user can set.
+    $env:PSModulePath = [string]::Join(';', [string[]]@(
+        [IO.Path]::Combine($PSHOME, 'Modules')
+        if ($PSVersionTable.PSEdition -eq 'Core') { [IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'), 'PowerShell', 'Modules') }
+        [IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'), 'WindowsPowerShell', 'Modules')
+        [IO.Path]::Combine([Environment]::GetFolderPath('System'), 'WindowsPowerShell', 'v1.0', 'Modules')
+    ))
 
     # Keep this helper identical to steps/_retry.ps1; bootstrap must work on its own.
     function Invoke-DevConfigWebRequest {
@@ -138,25 +169,49 @@ function Invoke-CalmOsBootstrap {
         }
     }
 
-    # Keep this helper identical to steps/_pwsh-bootstrap.ps1; bootstrap must work on its own.
+    # Keep these helpers identical to steps/_pwsh-bootstrap.ps1; bootstrap must work on its own.
+    # Program Files folders from Windows itself, not from environment variables the user can set. A 32-bit process also
+    # gets the native folder from the 64-bit registry view.
+    function Get-DevConfigProgramFilesRoots {
+        $native = $null
+        try {
+            $key = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+            $native = $key.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion').GetValue('ProgramFilesDir')
+        } catch {
+            $native = $null
+        }
+        $roots = [Collections.Generic.List[string]]::new()
+        foreach ($root in @($native, [Environment]::GetFolderPath('ProgramFiles'), [Environment]::GetFolderPath('ProgramFilesX86'))) {
+            if ($root -and -not $roots.Contains($root.TrimEnd('\'))) { $roots.Add($root.TrimEnd('\')) }
+        }
+        return $roots.ToArray()
+    }
+
     function Get-DevConfigPwshExe {
+        # Setup runs this host elevated, so only admin-owned installs count: the MSI under Program Files or the Store
+        # package under Program Files\WindowsApps. A pwsh.exe on PATH, or a running copy anywhere else, could be one a
+        # standard user put there.
+        $roots = @(Get-DevConfigProgramFilesRoots)
+        $isTrusted = {
+            param([string] $Path)
+            $full = [IO.Path]::GetFullPath($Path)
+            foreach ($root in $roots) {
+                if ($full.StartsWith("$root\PowerShell\7\", [StringComparison]::OrdinalIgnoreCase) -or
+                    $full.StartsWith("$root\WindowsApps\Microsoft.PowerShell_", [StringComparison]::OrdinalIgnoreCase)) {
+                    return $true
+                }
+            }
+            return $false
+        }
+
         if ($PSVersionTable.PSEdition -eq 'Core' -and $PSVersionTable.PSVersion.Major -ge 7) {
             $candidate = Join-Path $PSHOME 'pwsh.exe'
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+            if ((& $isTrusted $candidate) -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
         }
 
-        foreach ($root in @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
-            if (-not $root) { continue }
+        foreach ($root in $roots) {
             $candidate = Join-Path $root 'PowerShell\7\pwsh.exe'
             if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
-        }
-
-        foreach ($command in @(Get-Command 'pwsh.exe' -CommandType Application -All -ErrorAction SilentlyContinue)) {
-            # App execution aliases have no executable version; resolve their package below.
-            if ($command.Version -and $command.Version.Major -ge 7 -and
-                (Test-Path -LiteralPath $command.Source -PathType Leaf)) {
-                return $command.Source
-            }
         }
 
         if (Get-Command 'Get-AppxPackage' -ErrorAction SilentlyContinue) {
@@ -164,7 +219,7 @@ function Invoke-CalmOsBootstrap {
                 Sort-Object { [version]$_.Version } -Descending)) {
                 if (-not $package.InstallLocation -or ([version]$package.Version).Major -lt 7) { continue }
                 $candidate = Join-Path $package.InstallLocation 'pwsh.exe'
-                if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+                if ((& $isTrusted $candidate) -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
             }
         }
 
@@ -187,12 +242,48 @@ function Invoke-CalmOsBootstrap {
     if ($Scenario -and $Workload -ne 'devconfig') {
         throw '-Workload cannot be combined with -Scenario.'
     }
+    if ($Scenario -and $NoWait) {
+        throw '-NoWait applies to -Action and -Workload runs and cannot be combined with -Scenario.'
+    }
+    if ($Scenario -and $Progress) {
+        throw '-Progress reports -Action and -Workload runs and cannot be combined with -Scenario.'
+    }
     if ($Scenario -and $Scenario -ne 'local-ai' -and $AiRuntime -ne 'None') {
         throw '-AiRuntime requires -Scenario local-ai.'
     }
     if ($Scenario -and $Scenario -notin @('local-ai', 'pytorch') -and ($AiBackend -ne 'Auto' -or $RequireTriton)) {
         throw '-AiBackend and -RequireTriton require -Scenario local-ai or pytorch.'
     }
+
+    # -Skip arrives as an array from scripts and as one comma-separated string through -File.
+    # The workload's ids come from the downloaded files, so dev-config.ps1 rejects unknown ones after download
+    # and elevation but before setup changes anything; this only rejects malformed ids before UAC.
+    $Skip = @($Skip | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
+    if ($Scenario -and $Skip.Count -gt 0) {
+        throw '-Skip leaves out workstation setup items and cannot be combined with -Scenario.'
+    }
+    # Keep identical to $Script:DevConfigSkipIdPattern in steps/_step-runner.ps1.
+    foreach ($id in $Skip) {
+        if ($id -notmatch '^(?:[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+|[a-z0-9][a-z0-9._+-]*)$') {
+            throw "'$id' is not a -Skip id. Use ids such as registry-system/Sudo, fonts/CascadiaFonts, or a WinGet id such as Git.Git."
+        }
+    }
+    $skipSuffix = if ($Skip.Count -gt 0) { " -Skip $($Skip -join ',')" } else { '' }
+
+    if ($Scenario -and $RestartWhenNeeded) {
+        throw '-RestartWhenNeeded applies to workstation setup and cannot be combined with -Scenario.'
+    }
+    if ($Scenario -and $NoRestart) {
+        throw '-NoRestart applies to workstation setup and cannot be combined with -Scenario.'
+    }
+    if ($NoRestart -and $RestartWhenNeeded) {
+        throw '-NoRestart and -RestartWhenNeeded contradict each other; pass one or neither.'
+    }
+    # Short links can't take parameters, so this variable opts them in the same way. An explicit -NoRestart wins.
+    if (-not $Scenario -and -not $RestartWhenNeeded -and -not $NoRestart -and $env:DEVCONFIG_RESTART_WHEN_NEEDED -in @('1', 'true')) {
+        $RestartWhenNeeded = [switch]$true
+    }
+    $restartSuffix = if ($RestartWhenNeeded) { ' -RestartWhenNeeded' } elseif ($NoRestart) { ' -NoRestart' } else { '' }
 
     # Reject refs that could escape the repository path.
     if ($Ref -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*$' -or $Ref.Contains('..')) {
@@ -247,8 +338,13 @@ function Invoke-CalmOsBootstrap {
             [ValidateSet('None', 'LlamaCpp', 'Ollama', 'Foundry')] [string] $AiRuntime = 'None',
             [switch] $RequireTriton,
             [switch] $PlanOnly,
+            [switch] $Progress,
+            [switch] $NoWait,
             [string] $ReportRoot,
-            [string] $ElevationErrorPath
+            [string] $ElevationErrorPath,
+            [string[]] $Skip,
+            [switch] $RestartWhenNeeded,
+            [switch] $NoRestart
         )
 
         $launcher = {
@@ -264,14 +360,27 @@ function Invoke-CalmOsBootstrap {
                 [ValidateSet('None', 'LlamaCpp', 'Ollama', 'Foundry')] [string] $AiRuntime = 'None',
                 [switch] $RequireTriton,
                 [switch] $PlanOnly,
+                [switch] $Progress,
+                [switch] $NoWait,
                 [string] $ReportRoot,
-                [string] $ElevationErrorPath
+                [string] $ElevationErrorPath,
+                [string[]] $Skip,
+                [switch] $RestartWhenNeeded,
+                [switch] $NoRestart
             )
 
             $ErrorActionPreference = 'Stop'
             Set-StrictMode -Version Latest
-            # A child shell can inherit incompatible built-in modules from another PowerShell edition.
-            $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
+            # Elevated setup loads modules only from admin-owned folders: never the user's Documents or an inherited path,
+            # which a standard user could fill. Listing this edition's folders first also keeps the other edition's out.
+            # .NET calls only: no cmdlet runs (or is looked up on PATH or the old module path) before the reset, and the folders
+            # come from Windows, not from environment variables the user can set.
+            $env:PSModulePath = [string]::Join(';', [string[]]@(
+                [IO.Path]::Combine($PSHOME, 'Modules')
+                if ($PSVersionTable.PSEdition -eq 'Core') { [IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'), 'PowerShell', 'Modules') }
+                [IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'), 'WindowsPowerShell', 'Modules')
+                [IO.Path]::Combine([Environment]::GetFolderPath('System'), 'WindowsPowerShell', 'v1.0', 'Modules')
+            ))
             trap {
                 if (-not $Scenario) { break }
                 try {
@@ -335,10 +444,19 @@ function Invoke-CalmOsBootstrap {
             } else {
                 $arguments += '-Action', $Action
                 if ($Workload -ne 'devconfig') { $arguments += '-Workload', $Workload }
+                if ($Skip) { $arguments += '-Skip', ($Skip -join ',') }
+                if ($RestartWhenNeeded) { $arguments += '-RestartWhenNeeded' }
+                if ($NoRestart) { $arguments += '-NoRestart' }
             }
             if ($AllowUnsigned) { $arguments += '-AllowUnsigned' }
             if ($NoLaunch) { $arguments += '-NoLaunch' }
+            if ($Progress) { $arguments += '-Progress' }
+            if ($NoWait) { $arguments += '-NoWait' }
             & (Join-Path $PSHOME $shellName) @arguments
+            # 3010 means setup worked but Windows needs a restart; pass it on instead of reporting a failure.
+            if ($LASTEXITCODE -eq 3010 -and -not $Scenario) {
+                exit 3010
+            }
             if ($LASTEXITCODE -ne 0) {
                 throw "Bootstrap finished with exit code $LASTEXITCODE."
             }
@@ -362,9 +480,17 @@ function Invoke-CalmOsBootstrap {
         } else {
             $command += " -Action '$Action'"
             if ($Workload -ne 'devconfig') { $command += " -Workload '$Workload'" }
+            if ($Skip) {
+                $escapedSkip = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Skip -join ',')
+                $command += " -Skip '$escapedSkip'"
+            }
+            if ($RestartWhenNeeded) { $command += ' -RestartWhenNeeded' }
+            if ($NoRestart) { $command += ' -NoRestart' }
         }
         if ($AllowUnsigned) { $command += ' -AllowUnsigned' }
         if ($NoLaunch) { $command += ' -NoLaunch' }
+        if ($Progress) { $command += ' -Progress' }
+        if ($NoWait) { $command += ' -NoWait' }
         # Start-Process joins arguments; Windows quoting keeps the command intact.
         return '"' + [regex]::Replace($command, '(\\*)"', '$1$1\"') + '"'
     }
@@ -448,12 +574,23 @@ function Invoke-CalmOsBootstrap {
         } else { '' }
         $command = Get-CalmOsElevationCommand -Ref $Ref -InstallRoot $InstallRoot -AllowUnsigned:$AllowUnsigned -NoLaunch:$NoLaunch `
             -Action $Action -Workload $Workload -Scenario $Scenario -AiBackend $AiBackend -AiRuntime $AiRuntime `
-            -RequireTriton:$RequireTriton -PlanOnly:$PlanOnly -ReportRoot $ReportRoot `
-            -ElevationErrorPath $elevationErrorPath
+            -RequireTriton:$RequireTriton -PlanOnly:$PlanOnly -ReportRoot $ReportRoot -Progress:$Progress -NoWait:$NoWait `
+            -ElevationErrorPath $elevationErrorPath -Skip $Skip -RestartWhenNeeded:$RestartWhenNeeded -NoRestart:$NoRestart
         Write-Host 'Setup needs Administrator rights (a UAC prompt will appear)...' -ForegroundColor Yellow
         # AI runtimes can outlive setup; workstation actions still wait for the process tree.
         $proc = Start-Process -FilePath $shell -ArgumentList ($arguments + @('-Command', $command)) -Verb RunAs -Wait:(-not $Scenario) -PassThru
         if ($Scenario) { $proc.WaitForExit() }
+        # 3010 is "succeeded, restart required": report it through $LASTEXITCODE instead of throwing.
+        if ($proc.ExitCode -eq 3010 -and -not $Scenario) {
+            Write-Host ''
+            if ($RestartWhenNeeded) {
+                Write-Host 'Setup continues after Windows restarts and you sign back in.' -ForegroundColor Yellow
+            } else {
+                Write-Host 'Setup needs a restart to finish. Restart Windows, then run the same command again; it picks up where it left off.' -ForegroundColor Yellow
+            }
+            $global:LASTEXITCODE = 3010
+            return
+        }
         if ($proc.ExitCode -ne 0) {
             if (-not $Scenario) {
                 throw "Elevated setup exited with code $($proc.ExitCode). No further setup was started."
@@ -475,7 +612,7 @@ function Invoke-CalmOsBootstrap {
                 Write-Host "Scenario files are ready at $scenarioTarget." -ForegroundColor Cyan
             } else {
                 $escapedTarget = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent((Join-Path $InstallRoot 'dev-config.ps1'))
-                Write-Host "Run when ready: & '$escapedShell' $($arguments -join ' ') -File '$escapedTarget' -Action $Action$workloadSuffix$(if ($AllowUnsigned) { ' -AllowUnsigned' })"
+                Write-Host "Run when ready: & '$escapedShell' $($arguments -join ' ') -File '$escapedTarget' -Action $Action$workloadSuffix$skipSuffix$restartSuffix$(if ($AllowUnsigned) { ' -AllowUnsigned' })$(if ($Progress) { ' -Progress' })$(if ($NoWait) { ' -NoWait' })"
             }
         }
         return
@@ -631,26 +768,39 @@ function Invoke-CalmOsBootstrap {
         }
         Get-ChildItem -LiteralPath $InstallRoot -Recurse -Filter '*.ps1' -File | Unblock-File
 
-        # Clean up before setup can reboot.
+        # Clean up before setup asks for a restart.
         Remove-Item -LiteralPath $work -Recurse -Force
         $target = Join-Path $InstallRoot 'dev-config.ps1'
         Write-Host "  Ready in $InstallRoot" -ForegroundColor DarkGray
 
         if ($NoLaunch) {
             $escapedTarget = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($target)
-            $command = "& '$escapedShell' $($arguments -join ' ') -File '$escapedTarget' -Action $Action$workloadSuffix"
+            $command = "& '$escapedShell' $($arguments -join ' ') -File '$escapedTarget' -Action $Action$workloadSuffix$skipSuffix$restartSuffix"
             if ($AllowUnsigned) { $command += ' -AllowUnsigned' }
+            if ($Progress) { $command += ' -Progress' }
+            if ($NoWait) { $command += ' -NoWait' }
             Write-Host "Run when ready: $command" -ForegroundColor Cyan
             return
         }
 
         $arguments += '-File', "`"$target`"", '-Action', $Action
         if ($Workload -ne 'devconfig') { $arguments += '-Workload', $Workload }
+        # -File passes this as one string; dev-config.ps1 splits it at the commas.
+        if ($Skip.Count -gt 0) { $arguments += '-Skip', ($Skip -join ',') }
+        if ($RestartWhenNeeded) { $arguments += '-RestartWhenNeeded' }
+        if ($NoRestart) { $arguments += '-NoRestart' }
         if ($AllowUnsigned) { $arguments += '-AllowUnsigned' }
+        if ($Progress) { $arguments += '-Progress' }
+        if ($NoWait) { $arguments += '-NoWait' }
         $start = @{ FilePath = $shell; ArgumentList = $arguments; Wait = $true; PassThru = $true }
         if ($Action -ne 'Uninstall') { $start.NoNewWindow = $true }
         $proc = Start-Process @start
 
+        # 3010 is "succeeded, restart required"; dev-config.ps1 has already said what to do next.
+        if ($proc.ExitCode -eq 3010) {
+            $global:LASTEXITCODE = 3010
+            return
+        }
         # Throw to avoid closing the caller's console.
         if ($proc.ExitCode -ne 0) {
             throw "Setup finished with exit code $($proc.ExitCode). The log is in $InstallRoot."
@@ -662,4 +812,10 @@ function Invoke-CalmOsBootstrap {
     }
 }
 
+$global:LASTEXITCODE = 0
 Invoke-CalmOsBootstrap @PSBoundParameters
+# Run from a .ps1 file, report a needed restart as the exit code. Pasted or downloaded copies (irm | iex)
+# leave it in $LASTEXITCODE, because exiting would close the caller's console.
+if (${function:Invoke-CalmOsBootstrap}.File -and $global:LASTEXITCODE -eq 3010) {
+    exit 3010
+}
