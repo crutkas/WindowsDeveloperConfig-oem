@@ -11,7 +11,7 @@ function Import-DevConfigSteps {
     . (Join-Path $stepsDir '_elevation.ps1')
     . (Join-Path $stepsDir '_environment.ps1')
        foreach ($name in 'Test-DevConfigAdminOnlyDirectory', 'Test-DevConfigRunsForSignedInUser', 'Invoke-DevConfigUserTool',
-        'Test-DevConfigUserTool', 'Get-DevConfigSystemToolPath', 'Get-DevConfigUnelevatedScript', 'Update-DevConfigSessionPath',
+        'Test-DevConfigUserTool', 'Find-DevConfigUserTool', 'Get-DevConfigUserToolLookupScript', 'Get-DevConfigSystemToolPath', 'Get-DevConfigUnelevatedScript', 'Update-DevConfigSessionPath',
         'Invoke-DevConfigCleanupCommand', 'Invoke-DevConfigProcess', 'Get-DevConfigRunsForSignedInUser', 'Test-DevConfigIsLocalBuiltInAdministrator', 'Get-DevConfigSessionId', 'Invoke-DevConfigNativeCommand',
         'Reset-DevConfigModulePath', 'Get-DevConfigProgramFilesRoots', 'Test-DevConfigIsAdmin', 'Get-DevConfigPathValue') {
         Set-Item -Path "Function:\script:$name" -Value (Get-Item "Function:\$name").ScriptBlock
@@ -32,7 +32,7 @@ function Check([string] $Name, [scriptblock] $Action) {
     } finally {
         Import-DevConfigSteps
         Remove-Variable -Name DevConfigRunsForSignedInUser -Scope Script -ErrorAction SilentlyContinue
-        Remove-Variable -Name DevConfigUserToolFound -Scope Script -ErrorAction SilentlyContinue
+        Remove-Variable -Name DevConfigUserToolPath -Scope Script -ErrorAction SilentlyContinue
         $script:DevConfigMachinePathOnly = $false
     }
 }
@@ -183,22 +183,27 @@ try {
     }
 
     Check 'A lookup that cannot run is an error, not a missing tool' {
+        function Found([string] $Path) { [pscustomobject]@{ ExitCode = 0; Output = "noise`r`n" + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Path)) + "`r`n" } }
         $script:lookup = $null
-        function script:Invoke-DevConfigUserTool { param($Name, $Arguments, $TimeoutSeconds) if ($script:lookup -is [scriptblock]) { & $script:lookup } else { $script:lookup } }
-        $script:lookup = [pscustomobject]@{ ExitCode = 0; Output = '' }
-        Assert (Test-DevConfigUserTool -Name 'copilot') 'Exit 0 means found.'
-        # Each per-user run is a new sign-in that waits out unreachable PATH shares again; a short deadline flagged real tools.
-        $tokens = $null; $errors = $null
-        $ast = [Management.Automation.Language.Parser]::ParseInput(${function:Test-DevConfigUserTool}.ToString(), [ref]$tokens, [ref]$errors)
-        Assert (-not $ast.Find({ param($n) $n -is [Management.Automation.Language.CommandParameterAst] -and $n.ParameterName -eq 'TimeoutSeconds' }, $true)) 'The user-tool lookup must keep the default per-user deadline.'
         $script:lookups = 0
         function script:Invoke-DevConfigUserTool { param($Name, $Arguments, $TimeoutSeconds) $script:lookups++; if ($script:lookup -is [scriptblock]) { & $script:lookup } else { $script:lookup } }
-        Assert (Test-DevConfigUserTool -Name 'copilot') 'A found tool stays found.'
-        Assert ($script:lookups -eq 0) 'A tool found once must not be searched for again.'
-        $script:lookup = [pscustomobject]@{ ExitCode = 1; Output = '' }
-        Assert (-not (Test-DevConfigUserTool -Name 'rustup')) 'A silent exit 1 means not found.'
-        Assert (-not (Test-DevConfigUserTool -Name 'rustup') -and $script:lookups -eq 2) 'A miss must be searched for again.'
-        foreach ($lookup in @([pscustomobject]@{ ExitCode = 1; Output = 'Per-user task failed' }, [pscustomobject]@{ ExitCode = 2; Output = '' }, { throw 'Task Scheduler is unavailable' })) {
+        $script:lookup = Found 'C:\Users\Someone\AppData\Local\Programs\copilot\copilot.exe'
+        Assert (Test-DevConfigUserTool -Name 'copilot') 'A found tool is found.'
+        Assert ($Script:DevConfigUserToolPath['copilot'] -eq 'C:\Users\Someone\AppData\Local\Programs\copilot\copilot.exe') "The full path is kept: $($Script:DevConfigUserToolPath['copilot'])"
+        Assert ((Test-DevConfigUserTool -Name 'copilot') -and $script:lookups -eq 1) 'A tool found once must not be searched for again.'
+        # Each per-user run is a new sign-in that waits out unreachable PATH shares again; a short deadline flagged real tools.
+        $tokens = $null; $errors = $null
+        $ast = [Management.Automation.Language.Parser]::ParseInput(${function:Find-DevConfigUserTool}.ToString(), [ref]$tokens, [ref]$errors)
+        Assert (-not $ast.Find({ param($n) $n -is [Management.Automation.Language.CommandParameterAst] -and $n.ParameterName -eq 'TimeoutSeconds' }, $true)) 'The user-tool lookup must keep the default per-user deadline.'
+        $script:lookup = [pscustomobject]@{ ExitCode = 3; Output = '' }
+        Assert (-not (Test-DevConfigUserTool -Name 'rustup')) 'Exit 3 means not found.'
+        Assert (-not (Test-DevConfigUserTool -Name 'rustup') -and $script:lookups -eq 3) 'A miss must be searched for again.'
+        foreach ($lookup in @(
+                [pscustomobject]@{ ExitCode = 1; Output = 'Per-user task failed' },
+                [pscustomobject]@{ ExitCode = 0; Output = 'not base64 !' },
+                (Found 'relative\copilot.exe'),
+                (Found "C:\a.exe`nC:\b.exe"),
+                { throw 'Task Scheduler is unavailable' })) {
             $script:lookup = $lookup
             $threw = $false
             try { Test-DevConfigUserTool -Name 'npm' | Out-Null } catch { $threw = $true }
@@ -206,6 +211,43 @@ try {
         }
     }
 
+    Check 'A found tool runs by its full path, which the runner still checks' {
+        $Script:DevConfigUserToolPath = @{ copilot = 'C:\Users\Someone\AppData\Local\Programs\copilot\copilot.exe' }
+        $script:runs = @()
+        function script:Test-DevConfigIsAdmin { $true }
+        function script:Test-DevConfigRunsForSignedInUser { $true }
+        function script:Get-DevConfigSessionId { 1 }
+        function script:Invoke-DevConfigUnelevatedCommand { param($FilePath, $Arguments, $TimeoutSeconds) $script:runs += $FilePath; [pscustomobject]@{ ExitCode = 0; Output = '' } }
+        Invoke-DevConfigUserTool -Name 'copilot' -Arguments @('plugin', 'list') | Out-Null
+        Invoke-DevConfigUserTool -Name 'rustup' | Out-Null
+        Assert (($script:runs -join '|') -eq 'C:\Users\Someone\AppData\Local\Programs\copilot\copilot.exe|rustup') "Unexpected runs: $($script:runs -join '|')"
+        # The task script checks a full path exactly like a bare name: an .exe or .cmd, never a .ps1.
+        $script = Get-DevConfigUnelevatedScript -FilePath 'C:\Tools\devtool.ps1' -OutputPath 'C:\out.txt' -TimeoutSeconds 60
+        Assert ($script -match "Get-Command -Name 'C:\\Tools\\devtool\.ps1' -CommandType Application") 'The cached path goes through the same Application check.'
+    }
+
+    Check 'The real lookup script finds the .exe or .cmd, never the .ps1, and reports a miss as exit 3' {
+        $tools = Join-Path $work ('lookup-' + [char]0xFC)
+        New-Item -ItemType Directory -Path $tools -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $tools "dev'tool.ps1"), 'exit 9')
+        [IO.File]::WriteAllText((Join-Path $tools "dev'tool.cmd"), '@exit /b 0')
+        $shell = Join-Path $system32 'WindowsPowerShell\v1.0\powershell.exe'
+        $env:Path = "$tools;$originalPath"
+        try {
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes((Get-DevConfigUserToolLookupScript -Name "dev'tool")))
+            $output = & $shell -NoProfile -NonInteractive -EncodedCommand $encoded 2>&1 | Out-String
+            $found = $LASTEXITCODE
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes((Get-DevConfigUserToolLookupScript -Name 'no-such-devtool')))
+            & $shell -NoProfile -NonInteractive -EncodedCommand $encoded 2>&1 | Out-Null
+            $missing = $LASTEXITCODE
+        } finally {
+            $env:Path = $originalPath
+        }
+        $last = @($output -split '\r?\n' | Where-Object { $_.Trim() }) | Select-Object -Last 1
+        $path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($last.Trim()))
+        Assert ($found -eq 0 -and $path -eq (Join-Path $tools "dev'tool.cmd")) "Expected the .cmd with its name intact, got $found $path"
+        Assert ($missing -eq 3) "A missing tool must exit 3, got $missing"
+    }
     Check 'Invoke-DevConfigProcess never runs a program from the current folder' {
         $planted = Join-Path $work 'planted'
         New-Item -ItemType Directory -Path $planted -Force | Out-Null
