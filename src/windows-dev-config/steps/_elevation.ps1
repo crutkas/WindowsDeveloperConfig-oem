@@ -307,11 +307,6 @@ function Invoke-DevConfigUserTool {
         [string[]] $Arguments = @(),
         [ValidateRange(1, 86400)] [int] $TimeoutSeconds = 900
     )
-    # A tool already found this run runs by its full path, so its run doesn't search PATH again. The runner still
-    # checks that path the same way as a bare name (an .exe or .cmd, never a .ps1) before running it.
-    if ((Test-Path Variable:Script:DevConfigUserToolPath) -and $Script:DevConfigUserToolPath.ContainsKey($Name)) {
-        $Name = $Script:DevConfigUserToolPath[$Name]
-    }
     if ((Test-DevConfigIsAdmin) -and (Test-DevConfigRunsForSignedInUser)) {
         if ((Get-DevConfigSessionId) -eq 0) {
             throw "$Name runs as the signed-in user, and this session has no desktop to run it in. Run setup from a desktop sign-in."
@@ -328,51 +323,21 @@ function Test-DevConfigUserTool {
     param(
         [Parameter(Mandatory)] [string] $Name
     )
-    # A tool found once stays found for the run, and its full path is kept so later runs of it skip the PATH search;
-    # a slow PATH is then searched once per tool rather than once per step. A miss isn't kept: a later step may
-    # install the tool.
-    if (-not (Test-Path Variable:Script:DevConfigUserToolPath)) { $Script:DevConfigUserToolPath = @{} }
-    if ($Script:DevConfigUserToolPath.ContainsKey($Name)) { return $true }
-    $path = Find-DevConfigUserTool -Name $Name
-    if (-not $path) { return $false }
-    $Script:DevConfigUserToolPath[$Name] = $path
-    return $true
-}
-
-# The full path the user's own PATH gives a tool, found the same way the runner finds one (an .exe or .cmd, never a
-# .ps1), or $null. The path comes back as UTF-8 Base64 so no character is lost to the console code page.
-function Get-DevConfigUserToolLookupScript {
-    param(
-        [Parameter(Mandatory)] [string] $Name
-    )
-    $nameLiteral = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Name)
-    return @"
-`$command = Get-Command -Name '$nameLiteral' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not `$command) { exit 3 }
-[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(`$command.Source))
-exit 0
-"@
-}
-
-function Find-DevConfigUserTool {
-    param(
-        [Parameter(Mandatory)] [string] $Name
-    )
-    $shell = [IO.Path]::Combine([Environment]::GetFolderPath('System'), 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes((Get-DevConfigUserToolLookupScript -Name $Name)))
+    # A tool found once stays found for the run, so a slow PATH is searched once per tool rather than once per step.
+    # A miss isn't kept: a later step may install the tool.
+    if (-not (Test-Path Variable:Script:DevConfigUserToolFound)) { $Script:DevConfigUserToolFound = @{} }
+    if ($Script:DevConfigUserToolFound.ContainsKey($Name)) { return $true }
+    $where = Get-DevConfigSystemToolPath -Name 'where.exe'
     # No short deadline: each per-user run is a new sign-in, so it waits out every PATH folder that doesn't answer (such as a
     # share that's gone) again, which can take minutes; the user's own shell would wait the same.
-    $result = Invoke-DevConfigUserTool -Name $shell -Arguments @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)
-    if ($result.ExitCode -eq 3) { return $null }
-    $last = @(([string]$result.Output -split '\r?\n') | Where-Object { $_.Trim() }) | Select-Object -Last 1
-    $path = $null
-    if ($result.ExitCode -eq 0 -and $last) {
-        try { $path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($last.Trim())) } catch { $path = $null }
+    $result = Invoke-DevConfigUserTool -Name $where -Arguments @('/q', $Name)
+    # where.exe /q prints nothing and exits 1 when nothing matches; the user-side runner prints its error.
+    if ($result.ExitCode -eq 0) {
+        $Script:DevConfigUserToolFound[$Name] = $true
+        return $true
     }
-    if (-not $path -or -not [IO.Path]::IsPathRooted($path) -or $path -match '[\r\n]') {
-        throw "Could not look up $Name for the signed-in user ($($result.ExitCode)): $(([string]$result.Output).Trim())"
-    }
-    return $path
+    if ($result.ExitCode -eq 1 -and [string]::IsNullOrWhiteSpace([string]$result.Output)) { return $false }
+    throw "Could not look up $Name for the signed-in user ($($result.ExitCode)): $(([string]$result.Output).Trim())"
 }
 
 function Get-DevConfigShellExe {
