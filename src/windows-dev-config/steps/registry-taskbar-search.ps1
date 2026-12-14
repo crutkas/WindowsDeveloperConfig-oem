@@ -37,6 +37,8 @@ function Invoke-RegistryTaskbarSearchPhase {
             ValueName   = 'DisableSearchBoxSuggestions'
             Value       = 1
             Description = 'Disable web search in Start/Search'
+            # Standard users can't write their own policy keys.
+            Scope       = 'Machine'
         }
         @{
             Name        = 'SearchHighlightOff'

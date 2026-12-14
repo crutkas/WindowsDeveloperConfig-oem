@@ -100,12 +100,12 @@ function Invoke-TerminalPhase {
 
     # These user preferences are best-effort so later setup phases can continue.
     $steps = @(
-        New-DevConfigStep -Name 'DarkTheme' -Description 'Force dark app/system theme' -BestEffort `
+        New-DevConfigStep -Name 'DarkTheme' -Description 'Force dark app/system theme' -BestEffort -Scope User `
             -SkipIds $darkThemeSkipIds -SettingIds $themeIds `
             -Check { param($Settings) Test-DevConfigDarkThemeSet -Settings $Settings } `
             -Apply { param($Settings) Set-DevConfigDarkTheme -Settings $Settings } `
             -ArgumentList @(, $themeSettings)
-        New-DevConfigStep -Name 'Ps7DefaultProfile' -Description 'Set PowerShell 7 as the default Windows Terminal profile' -BestEffort `
+        New-DevConfigStep -Name 'Ps7DefaultProfile' -Description 'Set PowerShell 7 as the default Windows Terminal profile' -BestEffort -Scope User `
             -Check { Test-DevConfigPs7DefaultProfile } `
             -Apply { Set-DevConfigPs7DefaultProfile }
     )

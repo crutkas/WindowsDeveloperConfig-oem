@@ -34,6 +34,10 @@ $Script:DevConfigSkip             = @()
 # While set, phases only report their step ids here; Invoke-DevConfigSteps stops them before any step runs.
 $Script:DevConfigSkipCatalog      = $null
 $Script:DevConfigSkipCatalogDone  = $false
+# While set with the -Skip catalog, phases also report the scopes (Machine, User) of their steps here.
+$Script:DevConfigScopeCatalog     = $null
+# 'Machine' or 'User' runs one phase of a split run; 'All' runs every step in this process. dev-config.ps1 sets it.
+$Script:DevConfigScope            = 'All'
 # Keep identical to bootstrap.ps1: a phase/step id such as registry-system/Sudo, or a WinGet id such as Git.Git.
 $Script:DevConfigSkipIdPattern    = '^(?:[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+|[a-z0-9][a-z0-9._+-]*)$'
 # A step that can only finish after Windows restarts sets this instead of failing; the run finishes the rest.
@@ -235,6 +239,24 @@ function Restore-DevConfigTally {
     }
 }
 
+# The run id a saved tally carries, without restoring or removing it; $null when there is none.
+function Get-DevConfigSavedRunId {
+    param(
+        [Parameter(Mandatory)] [string] $Path
+    )
+    try {
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+        $saved = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($saved -is [Management.Automation.PSCustomObject] -and $saved.PSObject.Properties['RunId'] -and
+            $saved.RunId -is [string] -and $saved.RunId -match '^[0-9a-f]{32}$') {
+            return $saved.RunId
+        }
+    } catch {
+        Write-Verbose "Could not read the saved run id: $($_.Exception.Message)"
+    }
+    return $null
+}
+
 # Flush silent-skip counts before later output so the summary stays in context.
 function Show-DevConfigSilentSkipSummary {
     if ($Script:DevConfigSilentSkips -gt 0) {
@@ -297,10 +319,22 @@ function Test-DevConfigStepsToRun {
     if ($null -ne $Script:DevConfigSkipCatalog) {
         return $false
     }
+    $Steps = @(Select-DevConfigScopeSteps -Steps $Steps)
     if ($Script:DevConfigSkip.Count -eq 0) {
-        return $true
+        return $Steps.Count -gt 0
     }
     return @($Steps | Where-Object { -not (Test-DevConfigSkipped -Id (Get-DevConfigStepSkipIds -Step $_)) }).Count -gt 0
+}
+
+# The machine phase runs only Machine steps and the user phase only User steps; 'All' runs every step in one process.
+function Select-DevConfigScopeSteps {
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Steps
+    )
+    if ($Script:DevConfigScope -eq 'All') {
+        return $Steps
+    }
+    return @($Steps | Where-Object { $_.Scope -eq $Script:DevConfigScope })
 }
 
 function New-DevConfigStep {
@@ -316,7 +350,10 @@ function New-DevConfigStep {
         # -Skip ids of settings the step applies itself; the step must leave skipped ones untouched.
         [string[]] $SettingIds = @(),
         # WinGet ids of the packages the step configures or cleans up; skipping one leaves the step out too.
-        [string[]] $PackageIds = @()
+        [string[]] $PackageIds = @(),
+        # Machine steps need administrator rights and run in the elevated machine phase. User steps change only the
+        # signed-in user and run in the user phase, without administrator rights.
+        [ValidateSet('Machine', 'User')] [string] $Scope = 'Machine'
     )
     if (-not $SkipIds) {
         $SkipIds = @(Get-DevConfigSkipId -Name $Name)
@@ -326,6 +363,7 @@ function New-DevConfigStep {
     [pscustomobject]@{
         Name         = $Name
         Description  = $Description
+        Scope        = $Scope
         Check        = $Check
         Apply        = $Apply
         ArgumentList = $ArgumentList
@@ -433,9 +471,16 @@ function Invoke-DevConfigSteps {
             foreach ($id in @(Get-DevConfigStepSkipIds -Step $step) + @(if ($settingIds) { $settingIds.Value })) {
                 if ($id) { [void]$Script:DevConfigSkipCatalog.Add($id) }
             }
+            if ($null -ne $Script:DevConfigScopeCatalog) { [void]$Script:DevConfigScopeCatalog.Add([string]$step.Scope) }
         }
         $Script:DevConfigSkipCatalogDone = $true
         throw 'The phase was stopped after listing its -Skip ids.'
+    }
+
+    # The other phase's steps are neither checked nor reported here.
+    $Steps = @(Select-DevConfigScopeSteps -Steps $Steps)
+    if ($Steps.Count -eq 0) {
+        return
     }
 
     # Skipped steps are never checked, so nothing they own is read or changed.

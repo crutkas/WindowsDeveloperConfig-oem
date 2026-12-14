@@ -203,6 +203,41 @@ function Get-DevConfigWorkloadSkipIds {
     return @($ids | Sort-Object)
 }
 
+# Which phases (Machine, User) each of the workload's phases has steps for, in phase order, for the current action.
+# Phases must already be loaded. Like the -Skip catalog, phases only build their step lists here.
+function Get-DevConfigWorkloadPhaseScopes {
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Phases,
+        [Parameter(Mandatory)] [string] $OrchestratorPath
+    )
+    $result = [Collections.Generic.List[object]]::new()
+    try {
+        foreach ($phase in $Phases) {
+            $resolved = Resolve-DevConfigWorkloadPhase -Phase $phase -OrchestratorPath $OrchestratorPath
+            $parameters = $resolved.Parameters
+            $scopes = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $Script:DevConfigPhaseSteps = $phase['Steps']
+            $Script:DevConfigPhaseName = [IO.Path]::GetFileNameWithoutExtension($phase['File'])
+            $Script:DevConfigSkipCatalog = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $Script:DevConfigScopeCatalog = $scopes
+            $Script:DevConfigSkipCatalogDone = $false
+            try {
+                & $resolved.Command @parameters
+            } catch {
+                if (-not $Script:DevConfigSkipCatalogDone) { throw }
+            }
+            $result.Add([pscustomobject]@{ Phase = $phase; Scopes = @($scopes) })
+        }
+    } finally {
+        $Script:DevConfigPhaseSteps = $null
+        $Script:DevConfigPhaseName = ''
+        $Script:DevConfigSkipCatalog = $null
+        $Script:DevConfigScopeCatalog = $null
+        $Script:DevConfigSkipCatalogDone = $false
+    }
+    return $result.ToArray()
+}
+
 # Unknown ids stop the run before anything changes, so a typo cannot quietly apply an item the caller left out.
 function Assert-DevConfigWorkloadSkipIds {
     param(

@@ -58,10 +58,13 @@ nothing further).
 | `steps/_workload.ps1` | Loads and validates workload definitions, and passes each phase its parameters and step selection. |
 | `steps/_step-runner.ps1` | The check/apply/verify engine, the tally, and the flag reporting. |
 | `steps/_security.ps1` | Signature and directory-permission checks. Its signature is verified before loading unless `-AllowUnsigned` is used. |
+| `steps/_phases.ps1` | The machine/user split: the hand-off record, the progress relay, the elevated machine-phase start, and the user-phase task for runs started elevated. |
 | `steps/_*.ps1` | Shared helpers: elevation, reboot and resume, winget, registry, Terminal settings, retry, process execution, console. |
 | `steps/<phase>.ps1` | One file per phase, each exporting a single `Invoke-<Name>Phase` function. |
 
 ## The phases
+
+Setup runs every phase file in two phases: the elevated **machine phase** runs the `Machine` steps, then the **user phase** runs the `User` steps as the signed-in user without administrator rights. `New-DevConfigStep -Scope` tags each step (`Machine` by default); registry steps take it from the hive, or from the setting's `Scope` (as for `HKCU` policies, which a standard user can't write). A step that runs a per-user tool (Copilot, npm, rustup, code, pymanager, uv) or changes only the user's settings and files is `User`. `Get-DevConfigWorkloadPhaseScopes` lists which phase files have steps for each phase, so each phase only shows its own, numbered together. The machine phase leaves `<workload>-handoff-<run id>.json` (counts, flags, notes, restart state) in the install folder for the user phase, which ends the run. Data only flows that way: nothing elevated reads a file the user phase writes. `src/tests/calm-os/phase-split-checks.ps1` pins which steps are `User`. Cleanup still runs as one elevated run.
 
 `Full` runs all 11 phases in order; `Partial` skips Edge and uses [fewer settings](../windows-dev-config/README.md#setup-actions). WSL + Ubuntu runs last, so a restart WSL needs never holds up the other phases.
 

@@ -209,20 +209,21 @@ function Invoke-CopilotPhase {
     }
 
     # BestEffort keeps network-dependent integrations from blocking the WSL and reboot phase.
+    # The Copilot CLI, its plugins and dotnet-new templates all live in the user's profile, so these run as the user.
     $steps = @(
-        New-DevConfigStep -Name 'GitHubCopilotProfile' -Description 'Add a GitHub Copilot profile to Windows Terminal' -PackageIds 'GitHub.Copilot' `
+        New-DevConfigStep -Name 'GitHubCopilotProfile' -Description 'Add a GitHub Copilot profile to Windows Terminal' -Scope User -PackageIds 'GitHub.Copilot' `
             -Check { Test-DevConfigCopilotTerminalProfile } `
             -Apply { Set-DevConfigCopilotTerminalProfile } `
             -BestEffort
-        New-DevConfigStep -Name 'WinUITemplates' -Description 'Install WinUI dotnet-new templates' `
+        New-DevConfigStep -Name 'WinUITemplates' -Description 'Install WinUI dotnet-new templates' -Scope User `
             -Check { Test-DevConfigWinUITemplatesInstalled } `
             -Apply { Install-DevConfigWinUITemplates } `
             -BestEffort
-        New-DevConfigStep -Name 'WinSkillsMarketplace' -Description 'Add win-dev-skills to the Copilot plugin marketplace' -PackageIds 'GitHub.Copilot' `
+        New-DevConfigStep -Name 'WinSkillsMarketplace' -Description 'Add win-dev-skills to the Copilot plugin marketplace' -Scope User -PackageIds 'GitHub.Copilot' `
             -Check { Test-DevConfigWinSkillsMarketplaceAdded } `
             -Apply { Add-DevConfigWinSkillsMarketplace } `
             -BestEffort
-        New-DevConfigStep -Name 'WinUIPlugin' -Description 'Install the WinUI Copilot plugin from win-dev-skills' -PackageIds 'GitHub.Copilot' `
+        New-DevConfigStep -Name 'WinUIPlugin' -Description 'Install the WinUI Copilot plugin from win-dev-skills' -Scope User -PackageIds 'GitHub.Copilot' `
             -Check { Test-DevConfigWinUIPluginInstalled } `
             -Apply { Install-DevConfigWinUIPlugin } `
             -BestEffort

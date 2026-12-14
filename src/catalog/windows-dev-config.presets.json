@@ -3509,7 +3509,7 @@
         "restart": "unknown",
         "security": "not-assessed"
       },
-      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/registry-taskbar-search.ps1#L34-L40"
+      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/registry-taskbar-search.ps1#L34-L42"
     },
     {
       "id": "registry-taskbar-search/SearchHighlightOff",
@@ -3556,7 +3556,7 @@
         "restart": "unknown",
         "security": "not-assessed"
       },
-      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/registry-taskbar-search.ps1#L41-L48"
+      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/registry-taskbar-search.ps1#L43-L50"
     },
     {
       "id": "registry-taskbar-search/StartRecommendations",
@@ -3603,7 +3603,7 @@
         "restart": "unknown",
         "security": "not-assessed"
       },
-      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/registry-taskbar-search.ps1#L49-L55"
+      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/registry-taskbar-search.ps1#L51-L57"
     },
     {
       "id": "registry-taskbar-search/StartAccountNotifications",
@@ -3650,7 +3650,7 @@
         "restart": "unknown",
         "security": "not-assessed"
       },
-      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/registry-taskbar-search.ps1#L56-L62"
+      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/registry-taskbar-search.ps1#L58-L64"
     },
     {
       "id": "registry-taskbar-search/WidgetServiceOff",
@@ -3697,7 +3697,7 @@
         "restart": "unknown",
         "security": "not-assessed"
       },
-      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/registry-taskbar-search.ps1#L64-L72"
+      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/registry-taskbar-search.ps1#L66-L74"
     },
     {
       "id": "edge/EdgeNewTab",
@@ -4075,7 +4075,7 @@
         "restart": "unknown",
         "security": "not-assessed"
       },
-      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/fonts.ps1#L307-L310"
+      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/fonts.ps1#L333-L336"
     },
     {
       "id": "fonts/CascadiaDefaultFont",
@@ -4113,7 +4113,7 @@
         "restart": "unknown",
         "security": "not-assessed"
       },
-      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/fonts.ps1#L311-L314"
+      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/fonts.ps1#L337-L340"
     },
     {
       "id": "terminal/DarkTheme",
@@ -4265,7 +4265,7 @@
         "restart": "unknown",
         "security": "not-assessed"
       },
-      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/copilot.ps1#L213-L216"
+      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/copilot.ps1#L214-L217"
     },
     {
       "id": "copilot/WinUITemplates",
@@ -4303,7 +4303,7 @@
         "restart": "unknown",
         "security": "not-assessed"
       },
-      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/copilot.ps1#L217-L220"
+      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/copilot.ps1#L218-L221"
     },
     {
       "id": "copilot/WinSkillsMarketplace",
@@ -4341,7 +4341,7 @@
         "restart": "unknown",
         "security": "not-assessed"
       },
-      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/copilot.ps1#L221-L224"
+      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/copilot.ps1#L222-L225"
     },
     {
       "id": "copilot/WinUIPlugin",
@@ -4379,7 +4379,7 @@
         "restart": "unknown",
         "security": "not-assessed"
       },
-      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/copilot.ps1#L225-L228"
+      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/copilot.ps1#L226-L229"
     },
     {
       "id": "wsl/WslComponents",
@@ -4455,7 +4455,7 @@
         "restart": "unknown",
         "security": "not-assessed"
       },
-      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/wsl.ps1#L328-L332"
+      "sourceUrl": "https://github.com/microsoft/WindowsDeveloperConfig/blob/{commit}/src/windows-dev-config/steps/wsl.ps1#L329-L333"
     },
     {
       "id": "packages/VisualStudioCommunity",

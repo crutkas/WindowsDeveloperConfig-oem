@@ -325,7 +325,8 @@ function Invoke-WslPhase {
         New-DevConfigStep -Name 'WslComponents' -Description 'Install WSL platform components' -BestEffort `
             -Check { Test-DevConfigWslComponentsReady } `
             -Apply { Install-DevConfigWslPlatform }
-        New-DevConfigStep -Name 'WslUbuntu' -Description 'Install the default Ubuntu distro' -BestEffort `
+        # Distributions are registered per user, so Ubuntu installs in the user phase.
+        New-DevConfigStep -Name 'WslUbuntu' -Description 'Install the default Ubuntu distro' -BestEffort -Scope User `
             -SettingIds @($firstRunId) `
             -Check { Test-DevConfigUbuntuInstalled } `
             -Apply { param($SkipFirstRunSetting) Install-DevConfigUbuntu -SkipFirstRunSetting:$SkipFirstRunSetting } `

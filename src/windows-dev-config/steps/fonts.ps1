@@ -41,6 +41,29 @@ function Remove-DevConfigStalePerUserFont {
     }
 }
 
+# A per-user copy of a font hides the machine-wide one. The user phase removes the user's copies of the fonts once the
+# machine phase has installed them machine-wide.
+function Remove-DevConfigStalePerUserFonts {
+    if (-not (Test-DevConfigCascadiaFontsInstalled)) {
+        return
+    }
+    $values = Get-ItemProperty -LiteralPath $Script:CascadiaUserFontRegPath -ErrorAction SilentlyContinue
+    if (-not $values) {
+        return
+    }
+    foreach ($property in @($values.PSObject.Properties | Where-Object { $_.Name -notin 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider' })) {
+        # Other fonts' values can hold anything, such as quoted paths Windows PowerShell can't parse.
+        try {
+            $leaf = [IO.Path]::GetFileName(([string]$property.Value).Trim('"'))
+        } catch {
+            continue
+        }
+        if ($Script:CascadiaWantedFonts -contains $leaf) {
+            Remove-DevConfigStalePerUserFont -FileName $leaf -RegName $property.Name
+        }
+    }
+}
+
 function Test-DevConfigFontFileInUseError {
     param(
         [Parameter(Mandatory)] [System.Exception] $Exception
@@ -149,7 +172,10 @@ function Install-DevConfigCascadiaFonts {
             $regName = "$family (TrueType)"
             # Machine-wide entries hold the file name; the system resolves it under the Fonts folder.
             New-ItemProperty -Path $Script:CascadiaFontRegPath -Name $regName -Value $name -PropertyType String -Force | Out-Null
-            Remove-DevConfigStalePerUserFont -FileName $name -RegName $regName
+            # The user's own font folder is theirs: the user phase clears stale copies there, never an elevated process.
+            if (-not ((Test-DevConfigIsAdmin) -and (Test-DevConfigRunsForSignedInUser))) {
+                Remove-DevConfigStalePerUserFont -FileName $name -RegName $regName
+            }
             Write-Host "  registered as '$regName'"
         }
     } finally {
@@ -308,15 +334,24 @@ function Invoke-FontsPhase {
             -Check { Test-DevConfigCascadiaFontsInstalled } `
             -Apply { Install-DevConfigCascadiaFonts } `
             -BestEffort
-        New-DevConfigStep -Name 'CascadiaDefaultFont' -Description 'Configure Cascadia Mono NF for the next sign-in' `
+        New-DevConfigStep -Name 'CascadiaDefaultFont' -Description 'Configure Cascadia Mono NF for the next sign-in' -Scope User `
             -Check { Test-DevConfigCascadiaDefaultFont } `
             -Apply { Set-DevConfigCascadiaDefaultFont } `
             -BestEffort
     )
 
+    if ((Test-Path Variable:Script:DevConfigScope) -and $Script:DevConfigScope -eq 'User' -and $null -eq $Script:DevConfigSkipCatalog -and
+        -not (Test-DevConfigSkipped -Id (Get-DevConfigSkipId -Name 'CascadiaFonts'))) {
+        try {
+            Remove-DevConfigStalePerUserFonts
+        } catch {
+            Write-Verbose "Could not remove per-user copies of the Cascadia fonts: $($_.Exception.Message)"
+        }
+    }
+
     Invoke-DevConfigSteps -Steps $steps
 
-    if (Get-DevConfigTerminalFontRunOnceCommand) {
+    if (-not ((Test-Path Variable:Script:DevConfigScope) -and $Script:DevConfigScope -eq 'Machine') -and (Get-DevConfigTerminalFontRunOnceCommand)) {
         Add-DevConfigNote -Message 'The Terminal font will change at your next sign-in; no setup rerun is needed.'
     }
 }
