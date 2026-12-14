@@ -455,6 +455,8 @@ function Get-DevConfigPackageCatalog {
             Id             = 'Microsoft.WinAppCli'
             Detect         = @{ Commands = @('winapp.exe') }
             UninstallOrder = 15
+            # An MSIX; its package family, not the WinGet id, finds it for every user.
+            MsixFamilies   = @('winapp_8wekyb3d8bbwe')
         }
         @{
             Name           = 'Rustup'
@@ -595,9 +597,9 @@ function Invoke-PackagesPhase {
                             $ids += $package.AdditionalUninstallIds
                         }
                         New-DevConfigStep -Name "$($package.Name)Cleanup" -Description "Uninstall $($package.Name) (user, machine, and MSIX)" -BestEffort -SkipIds $packageIds `
-                            -Check { param($Ids, $InnoUninstall) Invoke-DevConfigPackageCleanup -Ids $Ids -InnoUninstall $InnoUninstall -CheckOnly } `
-                            -Apply { param($Ids, $InnoUninstall) Invoke-DevConfigPackageCleanup -Ids $Ids -InnoUninstall $InnoUninstall } `
-                            -ArgumentList @($ids, $package['InnoUninstall'])
+                            -Check { param($Ids, $InnoUninstall, $MsixFamilies) Invoke-DevConfigPackageCleanup -Ids $Ids -InnoUninstall $InnoUninstall -MsixFamilies $MsixFamilies -CheckOnly } `
+                            -Apply { param($Ids, $InnoUninstall, $MsixFamilies) Invoke-DevConfigPackageCleanup -Ids $Ids -InnoUninstall $InnoUninstall -MsixFamilies $MsixFamilies } `
+                            -ArgumentList @($ids, $package['InnoUninstall'], @($package['MsixFamilies'] | Where-Object { $_ }))
                     }
                 }
             }
