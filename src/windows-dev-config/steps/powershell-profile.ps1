@@ -167,7 +167,7 @@ function Invoke-PowerShellProfilePhase {
 
     # BestEffort keeps prompt customization from blocking later phases.
     $steps = @(
-        New-DevConfigStep -Name 'OhMyPoshProfile' -Description 'Add Oh My Posh init to the PowerShell 7 profile' -BestEffort -Scope User -PackageIds 'JanDeDobbeleer.OhMyPosh' `
+        New-DevConfigStep -Name 'OhMyPoshProfile' -Description 'Add Oh My Posh init to the PowerShell 7 profile' -BestEffort -PackageIds 'JanDeDobbeleer.OhMyPosh' `
             -Check { Test-DevConfigOhMyPoshProfileConfigured } `
             -Apply { Set-DevConfigOhMyPoshProfile }
     )

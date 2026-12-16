@@ -33,7 +33,7 @@ function Invoke-RustToolchainPhase {
     Show-DevConfigPhaseHeader
 
     $steps = @(
-        New-DevConfigStep -Name 'RustStableToolchain' -Description 'Install and default the stable Rust toolchain' -Scope User -PackageIds 'Rustlang.Rustup' `
+        New-DevConfigStep -Name 'RustStableToolchain' -Description 'Install and default the stable Rust toolchain' -PackageIds 'Rustlang.Rustup' `
             -Check { Test-DevConfigRustStableToolchain } `
             -Apply { Set-DevConfigRustStableToolchain }
     )

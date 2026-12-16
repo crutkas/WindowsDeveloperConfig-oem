@@ -3,7 +3,7 @@
   Configures or cleans up a Windows developer workstation, or applies one developer workload.
 
 .DESCRIPTION
-  -Workload picks a definition from workloads\. The default, devconfig, is the complete
+  -Workload picks a workload from definitions.json. The default, devconfig, is the complete
   Windows Dev Config setup; other workloads, such as winui, reuse the same phases, helpers,
   elevation, logging, and summary.
 
@@ -33,7 +33,7 @@ param(
     [switch] $Resumed,
     [switch] $AllowUnsigned,
     [switch] $ApplyTerminalFont,
-    # Writes <workload>-progress.jsonl (JSON Lines); see src/catalog/README.md.
+    # Writes <workload>-progress.jsonl (JSON Lines); see catalog/README.md.
     [switch] $Progress,
     # Never wait for a key before closing, for a caller that shows the result itself.
     [switch] $NoWait,
@@ -99,6 +99,7 @@ $Script:DevConfigNoWait = [bool]$NoWait
 . (Join-Path $stepsDir '_terminal.ps1')
 . (Join-Path $stepsDir '_winget.ps1')
 . (Join-Path $stepsDir '_pwsh-bootstrap.ps1')
+. (Join-Path $stepsDir '_definitions.ps1')
 . (Join-Path $stepsDir '_workload.ps1')
 . (Join-Path $stepsDir '_phases.ps1')
 
@@ -151,9 +152,9 @@ try {
         throw '-RelayMachineProgress applies to the user phase only.'
     }
     $Skip = @(ConvertTo-DevConfigSkipIds -Skip $Skip)
-    $definition = Get-DevConfigWorkload -Directory (Join-Path $PSScriptRoot 'workloads') -Workload $Workload -Action $Action
+    $definition = Get-DevConfigWorkload -Workload $Workload -Action $Action
     if ($Skip.Count -gt 0) {
-        Assert-DevConfigWorkloadSkipIds -Skip $Skip -Directory (Join-Path $PSScriptRoot 'workloads') -Workload $Workload `
+        Assert-DevConfigWorkloadSkipIds -Skip $Skip -Workload $Workload `
             -Actions @($definition['Actions']) -OrchestratorPath $PSCommandPath
     }
     if ($Scope -eq 'User') {

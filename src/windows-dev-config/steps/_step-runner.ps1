@@ -352,9 +352,17 @@ function New-DevConfigStep {
         # WinGet ids of the packages the step configures or cleans up; skipping one leaves the step out too.
         [string[]] $PackageIds = @(),
         # Machine steps need administrator rights and run in the elevated machine phase. User steps change only the
-        # signed-in user and run in the user phase, without administrator rights.
-        [ValidateSet('Machine', 'User')] [string] $Scope = 'Machine'
+        # signed-in user and run in the user phase, without administrator rights. Absent, the step's scope in
+        # definitions.json decides, and steps it doesn't mark run in the machine phase.
+        [ValidateSet('Machine', 'User')] [string] $Scope
     )
+    $stepScope = $Scope
+    if (-not $stepScope) {
+        if (Get-Command -Name 'Get-DevConfigDefinedStepScope' -CommandType Function -ErrorAction SilentlyContinue) {
+            $stepScope = Get-DevConfigDefinedStepScope -Name $Name
+        }
+        if (-not $stepScope) { $stepScope = 'Machine' }
+    }
     if (-not $SkipIds) {
         $SkipIds = @(Get-DevConfigSkipId -Name $Name)
     }
@@ -363,7 +371,7 @@ function New-DevConfigStep {
     [pscustomobject]@{
         Name         = $Name
         Description  = $Description
-        Scope        = $Scope
+        Scope        = $stepScope
         Check        = $Check
         Apply        = $Apply
         ArgumentList = $ArgumentList
@@ -452,8 +460,13 @@ function Set-DevConfigStepTally {
 
 function Invoke-DevConfigSteps {
     param(
-        [Parameter(Mandatory)] [object[]] $Steps
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Steps
     )
+
+    # definitions.json decides which steps run for the action; a phase that builds other steps fails here.
+    if (Get-Command -Name 'Select-DevConfigDefinedSteps' -CommandType Function -ErrorAction SilentlyContinue) {
+        $Steps = @(Select-DevConfigDefinedSteps -Steps $Steps)
+    }
 
     if ($Script:DevConfigPhaseSteps) {
         # Every selected name must exist, so a misspelled step fails instead of being skipped.

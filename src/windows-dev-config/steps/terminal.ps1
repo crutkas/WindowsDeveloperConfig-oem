@@ -6,11 +6,8 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$Script:DevConfigThemeKey = 'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize'
-$Script:DevConfigThemeSettings = @(
-    @{ Name = 'AppsTheme'; KeyPath = $Script:DevConfigThemeKey; ValueName = 'AppsUseLightTheme'; Value = 0; ResetValue = 1; Description = 'Use dark mode for apps' }
-    @{ Name = 'SystemTheme'; KeyPath = $Script:DevConfigThemeKey; ValueName = 'SystemUsesLightTheme'; Value = 0; ResetValue = 1; Description = 'Use dark mode for Windows' }
-)
+# The theme values DarkTheme sets (and Uninstall resets) are in definitions.json.
+$Script:DevConfigThemeSettings = @(Get-DevConfigStepSettings -Phase 'terminal' -Step 'DarkTheme')
 
 function Test-DevConfigDarkThemeSet {
     param(
@@ -100,12 +97,12 @@ function Invoke-TerminalPhase {
 
     # These user preferences are best-effort so later setup phases can continue.
     $steps = @(
-        New-DevConfigStep -Name 'DarkTheme' -Description 'Force dark app/system theme' -BestEffort -Scope User `
+        New-DevConfigStep -Name 'DarkTheme' -Description 'Force dark app/system theme' -BestEffort `
             -SkipIds $darkThemeSkipIds -SettingIds $themeIds `
             -Check { param($Settings) Test-DevConfigDarkThemeSet -Settings $Settings } `
             -Apply { param($Settings) Set-DevConfigDarkTheme -Settings $Settings } `
             -ArgumentList @(, $themeSettings)
-        New-DevConfigStep -Name 'Ps7DefaultProfile' -Description 'Set PowerShell 7 as the default Windows Terminal profile' -BestEffort -Scope User `
+        New-DevConfigStep -Name 'Ps7DefaultProfile' -Description 'Set PowerShell 7 as the default Windows Terminal profile' -BestEffort `
             -Check { Test-DevConfigPs7DefaultProfile } `
             -Apply { Set-DevConfigPs7DefaultProfile }
     )

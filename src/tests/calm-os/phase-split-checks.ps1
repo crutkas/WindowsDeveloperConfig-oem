@@ -15,6 +15,7 @@ $stepsDirectory = Join-Path $sourceRoot 'steps'
 . (Join-Path $stepsDirectory '_terminal.ps1')
 . (Join-Path $stepsDirectory '_winget.ps1')
 . (Join-Path $stepsDirectory '_pwsh-bootstrap.ps1')
+. (Join-Path $stepsDirectory '_definitions.ps1')
 . (Join-Path $stepsDirectory '_workload.ps1')
 . (Join-Path $stepsDirectory '_phases.ps1')
 
@@ -35,18 +36,18 @@ function Assert($Condition, [string] $Message) {
 }
 
 $orchestrator = Join-Path $sourceRoot 'dev-config.ps1'
-$workloadsDirectory = Join-Path $sourceRoot 'workloads'
 $realInvokeSteps = ${function:Invoke-DevConfigSteps}
 
 # Every step id of a workload's action with the phase it runs in. Phases only build their step lists.
 function Get-StepScopes([string] $Workload, [string] $Action) {
     $Script:DevConfigAction = $Action
     $Script:DevConfigWorkload = $Workload
-    $phases = @((Get-DevConfigWorkload -Directory $workloadsDirectory -Workload $Workload -Action $Action)['Phases'])
+    $phases = @((Get-DevConfigWorkload -Workload $Workload -Action $Action)['Phases'])
     foreach ($phase in $phases) { . (Join-Path $stepsDirectory $phase['File']) }
     $scopes = [ordered]@{}
     Set-Item function:Invoke-DevConfigSteps {
         param([object[]] $Steps)
+        $Steps = @(Select-DevConfigDefinedSteps -Steps $Steps)
         if ($Script:DevConfigPhaseSteps) { $Steps = @($Steps | Where-Object { $Script:DevConfigPhaseSteps -contains $_.Name }) }
         foreach ($step in $Steps) { $script:captured["$Script:DevConfigPhaseName/$($step.Name)"] = $step.Scope }
         $Script:DevConfigSkipCatalogDone = $true
@@ -105,13 +106,12 @@ Check 'Every workload step that runs a per-user tool is in the user phase' {
         'typescript/TypeScriptCompiler', 'vscode-extensions/VSCodeExtensions', 'powershell-analyzer/PowerShellAnalyzerSettings',
         'packages/PythonRuntime', 'packages/UV')
     $seen = @{}
-    foreach ($file in Get-ChildItem -LiteralPath $workloadsDirectory -Filter '*.ps1') {
-        $definition = & $file.FullName -Action Full
-        foreach ($action in @($definition['Actions'] | Where-Object { $_ -ne 'Uninstall' })) {
-            $scopes = Get-StepScopes -Workload $file.BaseName -Action $action
+    foreach ($workload in @((Get-DevConfigDefinitions)['workloads'] | Where-Object { $_['kind'] -eq 'devconfig' })) {
+        foreach ($action in @($workload['actions'] | Where-Object { $_ -ne 'Uninstall' })) {
+            $scopes = Get-StepScopes -Workload $workload['id'] -Action $action
             foreach ($id in $scopes.Keys) {
                 if ($perUser -contains $id) {
-                    Assert ($scopes[$id] -eq 'User') "$($file.BaseName) $action runs $id in the $($scopes[$id]) phase."
+                    Assert ($scopes[$id] -eq 'User') "$($workload['id']) $action runs $id in the $($scopes[$id]) phase."
                     $seen[$id] = $true
                 }
             }
@@ -124,7 +124,7 @@ Check 'Every workload step that runs a per-user tool is in the user phase' {
 Check 'Partial setup lists the machine and user phases in order' {
     $Script:DevConfigAction = 'Partial'
     $Script:DevConfigWorkload = 'devconfig'
-    $phases = @((Get-DevConfigWorkload -Directory $workloadsDirectory -Workload devconfig -Action Partial)['Phases'])
+    $phases = @((Get-DevConfigWorkload -Workload devconfig -Action Partial)['Phases'])
     foreach ($phase in $phases) { . (Join-Path $stepsDirectory $phase['File']) }
     $result = @(Get-DevConfigWorkloadPhaseScopes -Phases $phases -OrchestratorPath $orchestrator)
     $machine = @($result | Where-Object { $_.Scopes -contains 'Machine' } | ForEach-Object { $_.Phase.File }) -join ','
@@ -145,6 +145,25 @@ Check 'Registry steps take their phase from the hive, a policy, or Scope' {
     try { $null = New-DevConfigRegistryStep -Setting @{ Name = 'F'; KeyPath = 'HKU\X'; ValueName = 'V'; Value = 1; Description = 'f' } } catch { $failure = $_ }
     Assert $failure 'An unknown hive must name its phase.'
     $Script:DevConfigPhaseName = ''
+}
+
+Check 'definitions.json names the phase of code steps and of registry items whose hive does not decide it' {
+    try {
+        $Script:DevConfigPhaseName = 'copilot'
+        Assert ((New-DevConfigStep -Name 'WinUIPlugin' -Check { $true } -Apply { }).Scope -eq 'User') 'A step marked user'
+        Assert ((New-DevConfigStep -Name 'CopilotFragmentCleanup' -Check { $true } -Apply { }).Scope -eq 'Machine') 'A step without a scope'
+        Assert ((New-DevConfigStep -Name 'NotInDefinitions' -Check { $true } -Apply { }).Scope -eq 'Machine') 'A step the definitions do not list'
+        Assert ((New-DevConfigStep -Name 'WinUIPlugin' -Scope Machine -Check { $true } -Apply { }).Scope -eq 'Machine') 'An explicit -Scope wins'
+        $Script:DevConfigPhaseName = 'registry-taskbar-search'
+        $item = @((Get-DevConfigPhaseDefinition -Id 'registry-taskbar-search')['items'] | Where-Object { $_['name'] -eq 'WebSearchOff' })[0]
+        Assert ((New-DevConfigRegistryStep -Setting (ConvertTo-DevConfigRegistrySetting -Item $item)).Scope -eq 'Machine') 'WebSearchOff is an HKCU policy the user cannot write'
+    } finally {
+        $Script:DevConfigPhaseName = ''
+    }
+    . (Join-Path $stepsDirectory 'packages.ps1')
+    $uv = @(Get-DevConfigPackageCatalog | Where-Object { $_.Name -eq 'UV' })[0]
+    $git = @(Get-DevConfigPackageCatalog | Where-Object { $_.Name -eq 'Git' })[0]
+    Assert ($uv.Scope -eq 'User' -and $git.Scope -eq 'Machine') "Package scopes: UV $($uv.Scope), Git $($git.Scope)"
 }
 
 Check 'Each phase checks and applies only its own steps' {
@@ -321,37 +340,54 @@ foreach (`$e in 'run.start', 'phase.start', 'step.end', 'run.end') {
     [IO.File]::WriteAllText($securityPath, [IO.File]::ReadAllText($securityPath).Replace('function Assert-DevConfigProtectedTree {', "function Assert-DevConfigProtectedTree {`n    return"))
     $phasesPath = Join-Path $root 'steps\_phases.ps1'
     [IO.File]::WriteAllText($phasesPath, [IO.File]::ReadAllText($phasesPath).Replace('-ArgumentList $Arguments -Verb RunAs -PassThru', '-ArgumentList $Arguments -PassThru -WindowStyle Hidden'))
-    [IO.File]::WriteAllText((Join-Path $root 'steps\split-fixture.ps1'), @"
+    # Each fixture phase is its own file, as definitions.json maps phase ids to files. Its steps declare no scope in
+    # code: the copy's definitions.json marks the user steps, as it does for the real phases.
+    $writeFixture = @"
 function Write-SplitFixture([string] `$Name) {
     `$scope = if (([Environment]::GetCommandLineArgs() -join ' ') -match '-Scope Machine') { 'machine-process' } else { 'user-process' }
     Add-Content -LiteralPath '$record' -Value "`$Name|`$scope|`$(`$Script:DevConfigScope)|restart=`$(`$Script:DevConfigRestartRequired)"
 }
+"@
+    [IO.File]::WriteAllText((Join-Path $root 'steps\split-both.ps1'), $writeFixture + @"
 function Invoke-SplitBothPhase {
     `$steps = @(
-        New-DevConfigStep -Name 'MachineOne' -Scope Machine -Check { `$false } -Apply { Write-SplitFixture 'MachineOne'; Set-DevConfigStepRestartPending -Reason 'fixture' }
-        New-DevConfigStep -Name 'UserOne' -Scope User -Check { Test-Path -LiteralPath '$record.UserOne' } -Apply { Write-SplitFixture 'UserOne'; Set-Content -LiteralPath '$record.UserOne' -Value 1 }
+        New-DevConfigStep -Name 'MachineOne' -Check { `$false } -Apply { Write-SplitFixture 'MachineOne'; Set-DevConfigStepRestartPending -Reason 'fixture' }
+        New-DevConfigStep -Name 'UserOne' -Check { Test-Path -LiteralPath '$record.UserOne' } -Apply { Write-SplitFixture 'UserOne'; Set-Content -LiteralPath '$record.UserOne' -Value 1 }
     )
     Invoke-DevConfigSteps -Steps `$steps
 }
+"@)
+    [IO.File]::WriteAllText((Join-Path $root 'steps\split-machine.ps1'), $writeFixture + @"
 function Invoke-SplitMachineOnlyPhase {
-    Invoke-DevConfigSteps -Steps @(New-DevConfigStep -Name 'MachineTwo' -Scope Machine -Check { Test-Path -LiteralPath '$record.MachineTwo' } -Apply { Write-SplitFixture 'MachineTwo'; Set-Content -LiteralPath '$record.MachineTwo' -Value 1 })
-}
-function Invoke-SplitUserOnlyPhase {
-    Invoke-DevConfigSteps -Steps @(New-DevConfigStep -Name 'UserTwo' -Scope User -BestEffort -Check { `$false } -Apply { Write-SplitFixture 'UserTwo'; throw 'fixture flag' })
+    Invoke-DevConfigSteps -Steps @(New-DevConfigStep -Name 'MachineTwo' -Check { Test-Path -LiteralPath '$record.MachineTwo' } -Apply { Write-SplitFixture 'MachineTwo'; Set-Content -LiteralPath '$record.MachineTwo' -Value 1 })
 }
 "@)
-    [IO.File]::WriteAllText((Join-Path $root 'workloads\splitfixture.ps1'), @'
-param([string] $Action = 'Full')
-@{
-    Name    = 'Split fixture'
-    Actions = @('Full', 'Partial')
-    Phases  = @(
-        @{ File = 'split-fixture.ps1'; Function = 'Invoke-SplitBothPhase'; Title = 'Both' }
-        @{ File = 'split-fixture.ps1'; Function = 'Invoke-SplitUserOnlyPhase'; Title = 'User only' }
-        @{ File = 'split-fixture.ps1'; Function = 'Invoke-SplitMachineOnlyPhase'; Title = 'Machine only' }
-    )
+    [IO.File]::WriteAllText((Join-Path $root 'steps\split-user.ps1'), $writeFixture + @"
+function Invoke-SplitUserOnlyPhase {
+    Invoke-DevConfigSteps -Steps @(New-DevConfigStep -Name 'UserTwo' -Check { `$false } -Apply { Write-SplitFixture 'UserTwo'; throw 'fixture flag' })
 }
-'@)
+"@)
+    $fixtureItem = { param($Name, $Scope, [switch] $BestEffort)
+        $item = [ordered]@{ name = $Name; kind = 'step'; description = $Name; actions = @('Full', 'Partial') }
+        if ($Scope) { $item.scope = $Scope }
+        if ($BestEffort) { $item.bestEffort = $true }
+        [pscustomobject]$item
+    }
+    $definitionsCopy = Join-Path $root 'definitions.json'
+    $definitions = [IO.File]::ReadAllText($definitionsCopy) | ConvertFrom-Json
+    $definitions.phases += [pscustomobject]@{ id = 'split-both'; file = 'split-both.ps1'; function = 'Invoke-SplitBothPhase'; items = @((& $fixtureItem 'MachineOne'), (& $fixtureItem 'UserOne' 'user')) }
+    $definitions.phases += [pscustomobject]@{ id = 'split-machine'; file = 'split-machine.ps1'; function = 'Invoke-SplitMachineOnlyPhase'; items = @(& $fixtureItem 'MachineTwo' 'machine') }
+    $definitions.phases += [pscustomobject]@{ id = 'split-user'; file = 'split-user.ps1'; function = 'Invoke-SplitUserOnlyPhase'; items = @(& $fixtureItem 'UserTwo' 'user' -BestEffort) }
+    $definitions.workloads += [pscustomobject]@{ id = 'splitfixture'; kind = 'devconfig'; name = 'Split fixture'; actions = @('Full', 'Partial'); phases = @(
+            [pscustomobject]@{ phase = 'split-both'; title = 'Both' }
+            [pscustomobject]@{ phase = 'split-user'; title = 'User only' }
+            [pscustomobject]@{ phase = 'split-machine'; title = 'Machine only' }) }
+    $definitions.workloads += [pscustomobject]@{ id = 'splitmachine'; kind = 'devconfig'; name = 'Machine only'; actions = @('Full'); phases = @(
+            [pscustomobject]@{ phase = 'split-machine'; title = 'Machine only' }) }
+    [IO.File]::WriteAllText($definitionsCopy, ($definitions | ConvertTo-Json -Depth 32))
+    $pinCopy = Join-Path $root 'steps\_definitions.ps1'
+    $digest = Get-DevConfigCanonicalSha256 -Bytes ([IO.File]::ReadAllBytes($definitionsCopy))
+    [IO.File]::WriteAllText($pinCopy, ([IO.File]::ReadAllText($pinCopy) -replace "DevConfigDefinitionsSha256 = '[0-9a-f]{64}'", "DevConfigDefinitionsSha256 = '$digest'"))
     $userProgress = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CalmOS\splitfixture-progress.jsonl'
     $userLog = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CalmOS\splitfixture-log.txt'
     foreach ($leftover in $userProgress, $userLog, (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CalmOS\splitfixture-tally.json')) {
@@ -378,7 +414,7 @@ param([string] $Action = 'Full')
             $events[0].event -eq 'run.start' -and $events[-1].event -eq 'run.end') "Events: $names"
         Assert ($events[0].phaseCount -eq 4) "phaseCount: $($events[0].phaseCount)"
         $phaseStarts = @($events | Where-Object { $_.event -eq 'phase.start' } | ForEach-Object { "$($_.index)/$($_.count) $($_.id) $($_.scope) $($_.title)" }) -join '; '
-        Assert ($phaseStarts -eq '1/4 split-fixture machine Both; 2/4 split-fixture machine Machine only; 3/4 split-fixture user Both; 4/4 split-fixture user User only') "Phases: $phaseStarts"
+        Assert ($phaseStarts -eq '1/4 split-both machine Both; 2/4 split-machine machine Machine only; 3/4 split-both user Both; 4/4 split-user user User only') "Phases: $phaseStarts"
         $end = $events[-1]
         Assert ($end.status -eq 'completed' -and $end.exitCode -eq 3010 -and $end.changed -eq 2 -and $end.flagged -eq 1 -and $end.restartRequired) "run.end: $($end | ConvertTo-Json -Compress)"
         Assert ($console -match '2 changed, 0 already up to date, 1 flagged, 1 waiting for a restart') "Summary missing:`n$console"
@@ -387,8 +423,6 @@ param([string] $Action = 'Full')
     }
 
     Check 'A workload with no user steps still ends the run in the user phase' {
-        $definitionText = "param([string] `$Action = 'Full')`n@{ Name = 'Machine only'; Actions = @('Full'); Phases = @(@{ File = 'split-fixture.ps1'; Function = 'Invoke-SplitMachineOnlyPhase'; Title = 'Machine only' }) }"
-        [IO.File]::WriteAllText((Join-Path $root 'workloads\splitmachine.ps1'), $definitionText)
         $machineProgress = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CalmOS\splitmachine-progress.jsonl'
         try {
             $shell = (Get-Process -Id $PID).Path
@@ -410,8 +444,8 @@ param([string] $Action = 'Full')
 
     Check 'A failed machine phase stops the run before the user phase' {
         Remove-Item -LiteralPath $record, "$record.UserOne", "$record.MachineTwo" -ErrorAction SilentlyContinue
-        $fixture = Join-Path $root 'steps\split-fixture.ps1'
-        [IO.File]::WriteAllText($fixture, [IO.File]::ReadAllText($fixture).Replace("Invoke-DevConfigSteps -Steps @(New-DevConfigStep -Name 'MachineTwo' -Scope Machine", "Invoke-DevConfigSteps -Steps @(New-DevConfigStep -Name 'MachineTwo' -Scope Machine -Check { throw 'x' } -Apply { throw 'machine broke' } -Description 'x' -SkipIds 'split-fixture/MachineTwo'); return; Invoke-DevConfigSteps -Steps @(New-DevConfigStep -Name 'Unused' -Scope Machine"))
+        $fixture = Join-Path $root 'steps\split-machine.ps1'
+        [IO.File]::WriteAllText($fixture, [IO.File]::ReadAllText($fixture).Replace("Invoke-DevConfigSteps -Steps @(New-DevConfigStep -Name 'MachineTwo'", "Invoke-DevConfigSteps -Steps @(New-DevConfigStep -Name 'MachineTwo' -Check { throw 'x' } -Apply { throw 'machine broke' }); return; Invoke-DevConfigSteps -Steps @(New-DevConfigStep -Name 'Unused'"))
         $shell = (Get-Process -Id $PID).Path
         $empty = Join-Path $temp 'stdin.txt'
         $output = Join-Path $temp 'driver-fail.txt'

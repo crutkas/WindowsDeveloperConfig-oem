@@ -7,13 +7,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $Script:DevConfigWslDistributionName = 'Ubuntu'
-$Script:DevConfigWslFirstRunSetting = @{
-    Name      = 'WslFirstRun'
-    KeyPath   = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss'
-    ValueName = 'OOBEComplete'
-    Value     = 1
-    Description = 'Skip the WSL first-run welcome screen'
-}
+# The first-run value WslUbuntu sets (and Uninstall removes) is in definitions.json.
+$Script:DevConfigWslFirstRunSetting = @(Get-DevConfigStepSettings -Phase 'wsl' -Step 'WslUbuntu')[0]
 
 # This CBS key signals component servicing pending restart; app installer restart flags are ignored.
 function Test-DevConfigServicingRebootPending {
@@ -325,8 +320,8 @@ function Invoke-WslPhase {
         New-DevConfigStep -Name 'WslComponents' -Description 'Install WSL platform components' -BestEffort `
             -Check { Test-DevConfigWslComponentsReady } `
             -Apply { Install-DevConfigWslPlatform }
-        # Distributions are registered per user, so Ubuntu installs in the user phase.
-        New-DevConfigStep -Name 'WslUbuntu' -Description 'Install the default Ubuntu distro' -BestEffort -Scope User `
+        # Distributions are registered per user, so definitions.json runs Ubuntu's install in the user phase.
+        New-DevConfigStep -Name 'WslUbuntu' -Description 'Install the default Ubuntu distro' -BestEffort `
             -SettingIds @($firstRunId) `
             -Check { Test-DevConfigUbuntuInstalled } `
             -Apply { param($SkipFirstRunSetting) Install-DevConfigUbuntu -SkipFirstRunSetting:$SkipFirstRunSetting } `

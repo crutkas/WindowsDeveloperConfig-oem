@@ -164,9 +164,9 @@ $script:provisioned = @()
 Assert-Check (Invoke-DevConfigPackageCleanup -Ids 'Microsoft.WinAppCli' -MsixFamilies 'winapp_8wekyb3d8bbwe' -CheckOnly) 'A removed MSIX and no WinGet match count as clean'
 $script:packageExit = 0
 
-$catalogAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $sourceRoot 'steps\packages.ps1'), [ref]$null, [ref]$null)
-$catalogText = $catalogAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-DevConfigPackageCatalog' }, $true).Extent.Text
-Assert-Check ($catalogText -match "(?s)Id\s+=\s+'Microsoft\.WinAppCli'(?:(?!\n\s*@\{).)*?MsixFamilies\s+=\s+@\('winapp_8wekyb3d8bbwe'\)") 'The winapp entry names its package family'
+$definitions = [IO.File]::ReadAllText((Join-Path $sourceRoot 'definitions.json')) | ConvertFrom-Json
+$winapp = $definitions.packages | Where-Object { $_.name -eq 'winappCli' }
+Assert-Check (@($winapp.uninstall.msixFamilies) -contains 'winapp_8wekyb3d8bbwe') 'The winapp entry names its package family'
 
 Write-Host "Results: $script:passed passed, $script:failed failed."
 if ($script:failed) { exit 1 }

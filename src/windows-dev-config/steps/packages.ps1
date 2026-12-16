@@ -304,222 +304,53 @@ function Set-DevConfigNvmPathVariables {
     }
 }
 
-# Every package any workload installs; a workload lists the names it wants, in its own install order.
+# Every package any workload installs comes from definitions.json; a workload lists the names it wants, in its
+# own install order. This maps each one to the keys the install and cleanup code below reads.
 # KeepOnUninstall, AdditionalUninstallIds, UninstallOrder, and InnoUninstall shape cleanup. Scope 'User' installs the
 # package for the signed-in user in the user phase; the rest install machine-wide in the machine phase. Settings are
 # registry values that go with the package: applied after installs and reset first during cleanup.
-# Detect lists display-only hints for apps (ArpDisplayName, ArpDisplayNamePrefix, Commands on PATH, and
-# %VAR%-rooted Paths); setup never reads them and checks WinGet by Id. @{} means no verified hints.
-function Get-DevConfigPackageCatalog {
-    # PowerShell's process architecture can differ from Windows' native architecture.
-    $architecture = Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -Name 'PROCESSOR_ARCHITECTURE'
-    $vcRedistId = switch ($architecture) {
-        'AMD64' { 'Microsoft.VCRedist.2015+.x64' }
-        'ARM64' { 'Microsoft.VCRedist.2015+.arm64' }
-        default { throw "Unsupported Windows architecture: $architecture" }
-    }
-    # No verified ARM64 display name yet.
-    $vcRedistDetect = switch ($architecture) {
-        'AMD64' { @{ ArpDisplayNamePrefix = 'Microsoft Visual C++ v14 Redistributable (x64)' } }
-        'ARM64' { @{} }
-        default { throw "Unsupported Windows architecture: $architecture" }
-    }
+$Script:DevConfigPackageInstallOperations = @('nvm-path-variables')
+$Script:DevConfigPackageUninstallOperations = @('uv-cleanup', 'nvm-cleanup', 'python-cleanup')
 
-    @(
-        @{
-            Name            = 'Terminal'
-            Id              = 'Microsoft.WindowsTerminal'
-            Detect          = @{ Commands = @('wt.exe') }
-            KeepOnUninstall = $true
+function Get-DevConfigPackageCatalog {
+    foreach ($record in @((Get-DevConfigDefinitions)['packages'])) {
+        $name = $record['name']
+        $id = $null
+        foreach ($alternative in @($record['ids'])) {
+            if (Test-DevConfigCondition -When $alternative['when']) { $id = $alternative['id']; break }
         }
-        @{
-            Name           = 'IntelligentTerminal'
-            Id             = 'Microsoft.IntelligentTerminal'
-            Detect         = @{}
-            UninstallOrder = 12
+        if (-not $id) {
+            throw "Package $name has no winget id for this machine ($(Get-DevConfigMachineFact -Name 'architecture'))."
         }
-        @{
-            Name           = 'PowerShell'
-            Id             = 'Microsoft.PowerShell'
-            Detect         = @{ ArpDisplayNamePrefix = 'PowerShell 7'; Commands = @('pwsh.exe'); Paths = @('%ProgramFiles%\PowerShell\7\pwsh.exe') }
-            UninstallOrder = 16
-            # Declining the PowerShell 7 prerequisite also declines this package.
-            SkipIds        = @('prerequisites/PowerShell7')
+        $package = @{ Name = $name; Id = $id }
+        if ($record.Contains('large') -and $record['large']) { $package.Large = $true }
+        if ($record.Contains('skipIds')) { $package.SkipIds = @($record['skipIds']) }
+        $install = $record['install']
+        # A package that updates itself counts as done at any installed version, so a rerun doesn't start an upgrade.
+        if ($install['intent'] -eq 'install-if-missing') { $package.AnyVersion = $true }
+        if ($install.Contains('runtime')) { $package.PythonVersion = [string]$install['runtime']['version'] }
+        $package.InstallOperations = @($install['operations'] | Where-Object { $_ })
+        foreach ($operation in $package.InstallOperations) {
+            if ($Script:DevConfigPackageInstallOperations -notcontains $operation) { throw "Package $name names install operation '$operation', which packages.ps1 doesn't implement." }
         }
-        @{
-            Name           = 'Git'
-            Id             = 'Git.Git'
-            Detect         = @{ Commands = @('git.exe'); Paths = @('%ProgramFiles%\Git\cmd\git.exe') }
-            UninstallOrder = 6
-            InnoUninstall  = @{ DisplayName = 'Git'; Publisher = 'The Git Development Community' }
+        $uninstall = $record['uninstall']
+        if ($uninstall.Contains('keep') -and $uninstall['keep']) { $package.KeepOnUninstall = $true }
+        if ($uninstall.Contains('order')) { $package.UninstallOrder = [int]$uninstall['order'] }
+        if ($uninstall.Contains('additionalIds')) { $package.AdditionalUninstallIds = @($uninstall['additionalIds']) }
+        if ($uninstall.Contains('innoUninstall')) {
+            $package.InnoUninstall = @{ DisplayName = $uninstall['innoUninstall']['displayName']; Publisher = $uninstall['innoUninstall']['publisher'] }
         }
-        @{
-            Name           = 'GitHubCLI'
-            Id             = 'GitHub.cli'
-            Detect         = @{ ArpDisplayName = 'GitHub CLI'; Commands = @('gh.exe'); Paths = @('%ProgramFiles%\GitHub CLI\gh.exe') }
-            UninstallOrder = 7
+        if ($uninstall.Contains('operation')) {
+            if ($Script:DevConfigPackageUninstallOperations -notcontains $uninstall['operation']) { throw "Package $name names cleanup operation '$($uninstall['operation'])', which packages.ps1 doesn't implement." }
+            $package.UninstallOperation = $uninstall['operation']
         }
-        @{
-            Name           = 'AzureCLI'
-            Id             = 'Microsoft.AzureCLI'
-            Detect         = @{ ArpDisplayNamePrefix = 'Microsoft Azure CLI'; Commands = @('az.cmd'); Paths = @('%ProgramFiles%\Microsoft SDKs\Azure\CLI2\wbin\az.cmd') }
-            UninstallOrder = 9
+        if ($record.Contains('settings')) {
+            $package.Settings = @(foreach ($item in @($record['settings'])) { ConvertTo-DevConfigRegistrySetting -Item $item })
         }
-        @{
-            Name                   = 'GitHubCopilot'
-            Id                     = 'GitHub.Copilot'
-            Detect                 = @{ Commands = @('copilot.exe') }
-            UninstallOrder         = 4
-            AdditionalUninstallIds = @('XPDC8MMRVCF73P', 'GitHub Copilot CLI')
-        }
-        @{
-            Name           = 'VSCode'
-            Id             = 'Microsoft.VisualStudioCode'
-            Detect         = @{ Commands = @('code.cmd'); Paths = @('%ProgramFiles%\Microsoft VS Code\Code.exe', '%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe') }
-            Large          = $true
-            UninstallOrder = 14
-            InnoUninstall  = @{ DisplayName = 'Microsoft Visual Studio Code'; Publisher = 'Microsoft Corporation' }
-        }
-        @{
-            Name           = 'DotnetSdk'
-            Id             = 'Microsoft.DotNet.SDK.10'
-            Detect         = @{ ArpDisplayNamePrefix = 'Microsoft .NET SDK 10.'; Commands = @('dotnet.exe'); Paths = @('%ProgramFiles%\dotnet\dotnet.exe') }
-            Large          = $true
-            UninstallOrder = 11
-        }
-        @{
-            Name                   = 'Python'
-            Id                     = 'Python.PythonInstallManager'
-            Detect                 = @{ Commands = @('pymanager.exe'); Paths = @('%LOCALAPPDATA%\Microsoft\WindowsApps\pymanager.exe') }
-            # Installed with pymanager after the manager itself; see Install-DevConfigPythonRuntime.
-            PythonVersion          = '3.14'
-            UninstallOrder         = 5
-            # Cleanup also removes the per-version installer and legacy py launcher that earlier setup versions used.
-            AdditionalUninstallIds = @('Python.Python.3.14', 'Python.Launcher')
-        }
-        @{
-            Name            = 'VCRedist'
-            Id              = $vcRedistId
-            Detect          = $vcRedistDetect
-            KeepOnUninstall = $true
-            # -Skip accepts either architecture's id, so callers need not know which one this machine uses.
-            SkipIds         = @('Microsoft.VCRedist.2015+.x64', 'Microsoft.VCRedist.2015+.arm64')
-        }
-        @{
-            Name           = 'UV'
-            Id             = 'astral-sh.uv'
-            Detect         = @{ ArpDisplayName = 'uv'; Commands = @('uv.exe') }
-            UninstallOrder = 1
-            # uv is a portable zip with no machine-wide install, so the user phase installs and upgrades it for the user.
-            Scope          = 'User'
-        }
-        @{
-            Name                   = 'NodeJS'
-            Id                     = 'OpenJS.NodeJS.LTS'
-            Detect                 = @{ ArpDisplayNamePrefix = 'Node.js'; Commands = @('node.exe'); Paths = @('%ProgramFiles%\nodejs\node.exe') }
-            UninstallOrder         = 3
-            AdditionalUninstallIds = @('OpenJS.NodeJS')
-        }
-        @{
-            Name           = 'nvmForNode'
-            Id             = 'CoreyButler.NVMforWindows'
-            Detect         = @{ Commands = @('nvm.exe'); Paths = @('%LOCALAPPDATA%\nvm\nvm.exe') }
-            UninstallOrder = 2
-        }
-        @{
-            Name           = 'Coreutils'
-            Id             = 'Microsoft.Coreutils'
-            Detect         = @{ ArpDisplayNamePrefix = 'Coreutils for Windows'; Paths = @('%ProgramFiles%\coreutils\coreutils.exe') }
-            UninstallOrder = 10
-        }
-        @{
-            Name           = 'Go'
-            Id             = 'GoLang.Go'
-            Detect         = @{ ArpDisplayNamePrefix = 'Go Programming Language'; Commands = @('go.exe'); Paths = @('%ProgramFiles%\Go\bin\go.exe') }
-            UninstallOrder = 17
-        }
-        @{
-            Name           = 'OhMyPosh'
-            Id             = 'JanDeDobbeleer.OhMyPosh'
-            Detect         = @{ Commands = @('oh-my-posh.exe') }
-            UninstallOrder = 8
-        }
-        @{
-            Name           = 'Php'
-            Id             = 'PHP.PHP.8.5'
-            Detect         = @{ Commands = @('php.exe') }
-            UninstallOrder = 18
-        }
-        @{
-            Name           = 'winappCli'
-            Id             = 'Microsoft.WinAppCli'
-            Detect         = @{ Commands = @('winapp.exe') }
-            UninstallOrder = 15
-            # An MSIX; its package family, not the WinGet id, finds it for every user.
-            MsixFamilies   = @('winapp_8wekyb3d8bbwe')
-        }
-        @{
-            Name           = 'Rustup'
-            Id             = 'Rustlang.Rustup'
-            Detect         = @{ ArpDisplayNamePrefix = 'Rustup'; Commands = @('rustup.exe'); Paths = @('%USERPROFILE%\.cargo\bin\rustup.exe') }
-            UninstallOrder = 19
-        }
-        @{
-            Name           = 'Java'
-            Id             = 'Microsoft.OpenJDK.25'
-            Detect         = @{ Commands = @('java.exe') }
-            UninstallOrder = 20
-        }
-        @{
-            Name           = 'Sqlcmd'
-            Id             = 'Microsoft.Sqlcmd'
-            Detect         = @{ Commands = @('sqlcmd.exe'); Paths = @('%ProgramFiles%\SqlCmd\sqlcmd.exe') }
-            UninstallOrder = 21
-        }
-        @{
-            Name           = 'SQLServerDeveloper'
-            Id             = 'Microsoft.SQLServer.2025.Developer'
-            Detect         = @{}
-            Large          = $true
-            # SQL Setup reports an unknown version to WinGet; don't reinstall and create another instance.
-            AnyVersion     = $true
-            UninstallOrder = 22
-        }
-        @{
-            Name           = 'SSMS'
-            Id             = 'Microsoft.SQLServerManagementStudio.22'
-            Detect         = @{}
-            Large          = $true
-            # SSMS updates itself through the Visual Studio Installer, so a rerun must not start an upgrade that needs it closed.
-            AnyVersion     = $true
-            UninstallOrder = 23
-        }
-        @{
-            Name           = 'PowerToys'
-            Id             = 'Microsoft.PowerToys'
-            Detect         = @{ ArpDisplayNamePrefix = 'PowerToys'; Paths = @('%LOCALAPPDATA%\PowerToys\PowerToys.exe', '%ProgramFiles%\PowerToys\PowerToys.exe') }
-            Large          = $true
-            UninstallOrder = 13
-            Settings       = @(
-                @{
-                    Name        = 'PowerToysAOT'
-                    KeyPath     = 'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings\Microsoft.PowerToysWin32'
-                    ValueName   = 'Enabled'
-                    Value       = 0
-                    Description = 'Turn off PowerToys always-on-top notifications'
-                }
-            )
-        }
-        # Visual Studio Community 2026 (18.x). steps\visual-studio.ps1 adds workloads to this instance.
-        @{
-            Name       = 'VisualStudioCommunity'
-            Id         = 'Microsoft.VisualStudio.Community'
-            Detect     = @{ ArpDisplayNamePrefix = 'Visual Studio Community' }
-            Large      = $true
-            # Visual Studio updates itself, so a rerun must not start a multi-GB upgrade that needs it closed.
-            AnyVersion = $true
-        }
-    )
+        if ($uninstall.Contains('msixFamilies')) { $package.MsixFamilies = @($uninstall['msixFamilies']) }
+        $package.Scope = if ($install.Contains('scope') -and $install['scope'] -eq 'user') { 'User' } else { 'Machine' }
+        $package
+    }
 }
 
 # Returns catalog entries in the requested order so each workload controls its own install order.
@@ -535,7 +366,7 @@ function Get-DevConfigPackage {
     $selected = foreach ($packageName in $Name) {
         $match = @($catalog | Where-Object { $_.Name -eq $packageName })
         if ($match.Count -ne 1) {
-            throw "Package '$packageName' is not in the package catalog in steps\packages.ps1."
+            throw "Package '$packageName' is not in the packages in definitions.json."
         }
         $match[0]
     }
@@ -568,8 +399,8 @@ function Invoke-PackagesPhase {
             }
             foreach ($package in $cleanupPackages) {
                 $packageIds = Get-DevConfigPackageSkipIds -Package $package
-                switch ($package.Name) {
-                    'UV' {
+                switch ($package['UninstallOperation']) {
+                    'uv-cleanup' {
                         New-DevConfigStep -Name 'UvCleanup' -Description 'Remove uv executables, caches, and local data' -BestEffort -SkipIds $packageIds `
                             -Check {
                                 param($Id)
@@ -579,13 +410,13 @@ function Invoke-PackagesPhase {
                             -Apply { param($Id) Remove-DevConfigUv -Id $Id } `
                             -ArgumentList @($package.Id)
                     }
-                    'nvmForNode' {
+                    'nvm-cleanup' {
                         New-DevConfigStep -Name 'NvmCleanup' -Description 'Uninstall NVM for Windows' -BestEffort -SkipIds $packageIds `
                             -Check { param($Id) Invoke-DevConfigPackageCleanup -Ids @($Id) -CheckOnly } `
                             -Apply { param($Id) Remove-DevConfigNvm } `
                             -ArgumentList @($package.Id)
                     }
-                    'Python' {
+                    'python-cleanup' {
                         New-DevConfigStep -Name 'PythonCleanup' -Description 'Remove Python runtimes and uninstall Python (user, machine, and MSIX)' -BestEffort -SkipIds $packageIds `
                             -Check { param($Id, $Ids) Test-DevConfigPythonRemoved -Ids $Ids } `
                             -Apply { param($Id, $Ids) Remove-DevConfigPython -ManagerId $Id -Ids $Ids } `
@@ -636,7 +467,7 @@ function Invoke-PackagesPhase {
                     -ArgumentList @($package.PythonVersion)
             }
         }
-        $nvm = @($selected | Where-Object { $_.Name -eq 'nvmForNode' })
+        $nvm = @($selected | Where-Object { @($_['InstallOperations']) -contains 'nvm-path-variables' })
         if ($nvm.Count -gt 0) {
             New-DevConfigStep -Name 'NvmPathVariables' -Description 'Let new terminals find nvm on PATH' -BestEffort `
                 -SkipIds (@(Get-DevConfigSkipId -Name 'NvmPathVariables') + (Get-DevConfigPackageSkipIds -Package $nvm[0])) `

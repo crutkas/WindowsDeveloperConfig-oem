@@ -334,7 +334,7 @@ function Invoke-FontsPhase {
             -Check { Test-DevConfigCascadiaFontsInstalled } `
             -Apply { Install-DevConfigCascadiaFonts } `
             -BestEffort
-        New-DevConfigStep -Name 'CascadiaDefaultFont' -Description 'Configure Cascadia Mono NF for the next sign-in' -Scope User `
+        New-DevConfigStep -Name 'CascadiaDefaultFont' -Description 'Configure Cascadia Mono NF for the next sign-in' `
             -Check { Test-DevConfigCascadiaDefaultFont } `
             -Apply { Set-DevConfigCascadiaDefaultFont } `
             -BestEffort

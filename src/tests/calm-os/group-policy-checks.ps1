@@ -129,7 +129,10 @@ try {
 function Get-DevConfigSkipId { param([string] $Name) "registry-taskbar-search/$Name" }
 function New-DevConfigStep { param($Name, $Description, [switch] $BestEffort, $Check, $Apply, $ArgumentList, [string[]] $SkipIds) [pscustomobject]@{ Name = $Name; BestEffort = [bool]$BestEffort; ArgumentList = $ArgumentList; SkipIds = $SkipIds } }
 function Invoke-DevConfigSteps { param($Steps) $Steps }
+. (Join-Path $sourceRoot 'steps\_definitions.ps1')
 . (Join-Path $sourceRoot 'steps\registry-taskbar-search.ps1')
+# The phase builds its settings from definitions.json.
+$Script:DevConfigPhaseName = 'registry-taskbar-search'
 foreach ($action in 'Full', 'Uninstall') {
     $Script:DevConfigAction = $action
     $steps = @(Invoke-RegistryTaskbarSearchPhase)
