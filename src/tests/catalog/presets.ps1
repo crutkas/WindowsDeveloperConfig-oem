@@ -56,7 +56,7 @@ Assert-Equal ((@($description.workloads.id) | Sort-Object) -join ',') ((@($catal
 $winui = $description.workloads | Where-Object id -eq winui
 Assert-True ('registry-system/DeveloperMode' -in $winui.itemIds) 'WinUI shares the Developer Mode item'
 Assert-True ('packages/VisualStudioCommunity' -in $winui.itemIds) 'WinUI shares its package item'
-Assert-Equal $winui.minimumOSVersion.alternatives[0].conditionText '$isClient' 'OS conditions stay display text'
+Assert-Equal $winui.minimumOSVersion.alternatives[0].conditionText 'Windows client' 'OS conditions stay display text, derived from the catalog condition'
 $winuiView = foreach ($phase in $winui.phases) { "$($phase.title): " + (@($description.items | Where-Object { $_.id -in $winui.itemIds -and $_.groupId -eq $phase.groupId } | Sort-Object order | ForEach-Object id) -join ',') }
 Assert-Equal ($winuiView[-2..-1] -join ' | ') 'Visual Studio workloads: workloads/winui/visual-studio/VisualStudioWorkloads | WinUI templates: copilot/WinUITemplates' 'workloads render in their own phase order and titles, not global group order'
 Assert-True (($description.groups | Where-Object id -eq copilot).order -lt ($description.groups | Where-Object id -eq visual-studio).order) 'global group order differs, so consumers must use workload phases'

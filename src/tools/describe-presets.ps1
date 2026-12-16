@@ -16,6 +16,17 @@ $Script:DevConfigParameterEffects = @{
     Extensions = @{ Kind = 'vscode.extensions'; Field = 'extensions'; Title = 'Install VS Code extensions' }
 }
 
+# Display text for a catalog condition ({ architecture }, { edition }, or { default }); '' for the default.
+function Get-DevConfigConditionText($When) {
+    if ($When -isnot [System.Collections.IDictionary] -or $When.Count -ne 1) { throw "Catalog condition isn't a single machine fact." }
+    switch (@($When.Keys)[0]) {
+        'default' { return '' }
+        'architecture' { return [string]$When.architecture }
+        'edition' { return $(if ($When.edition -eq 'client') { 'Windows client' } else { 'Windows Server' }) }
+        default { throw "Catalog condition $(@($When.Keys)[0]) isn't one descriptions cover." }
+    }
+}
+
 function New-DevConfigDescribedItem {
     param(
         [Parameter(Mandatory)] $Record,
@@ -42,7 +53,7 @@ function New-DevConfigDescribedItem {
                 kind = 'package.winget'
                 intent = 'install-or-upgrade'
                 alternatives = @(for ($i = 0; $i -lt @($Record.ids).Count; $i++) {
-                    $alternative = [ordered]@{ id = $Record.ids[$i].id; conditionText = $Record.ids[$i].when }
+                    $alternative = [ordered]@{ id = $Record.ids[$i].id; conditionText = Get-DevConfigConditionText $Record.ids[$i].when }
                     if ($Record.detect -and $Record.detect[$i]) { $alternative.detect = $Record.detect[$i] }
                     $alternative
                 })
@@ -213,7 +224,7 @@ function ConvertTo-DevConfigPresetDescription {
                         $effect[$kind.Field] = @(foreach ($value in @($ph.parameters[$parameterNames[0]])) {
                                 $alternatives = if ($value -is [string]) { @([ordered]@{ id = $value; conditionText = '' }) }
                                 elseif ($value -is [System.Collections.IDictionary] -and $value.Contains('oneOf')) {
-                                    @($value.oneOf | ForEach-Object { [ordered]@{ id = $_.value; conditionText = $_.when } })
+                                    @($value.oneOf | ForEach-Object { [ordered]@{ id = $_.value; conditionText = Get-DevConfigConditionText $_.when } })
                                 } else { throw "Workload $($w.id) passes $($ph.file) a -$($parameterNames[0]) value that isn't text." }
                                 [ordered]@{ alternatives = [object[]] @($alternatives) }
                             })
@@ -239,7 +250,7 @@ function ConvertTo-DevConfigPresetDescription {
             $minimumOS = if ($null -eq $rule) { $null } elseif ($rule -is [string]) {
                 [ordered]@{ alternatives = @([ordered]@{ version = $rule; conditionText = '' }) }
             } else {
-                [ordered]@{ alternatives = @($rule.oneOf | ForEach-Object { [ordered]@{ version = $_.value; conditionText = $_.when } }) }
+                [ordered]@{ alternatives = @($rule.oneOf | ForEach-Object { [ordered]@{ version = $_.value; conditionText = Get-DevConfigConditionText $_.when } }) }
             }
             [ordered]@{
                 id = $w.id

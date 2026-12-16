@@ -197,11 +197,11 @@
         "alternatives": [
           {
             "version": "10.0.22000",
-            "conditionText": "$isClient"
+            "conditionText": "Windows client"
           },
           {
             "version": "10.0.17763",
-            "conditionText": "else"
+            "conditionText": ""
           }
         ]
       },
@@ -270,11 +270,11 @@
         "alternatives": [
           {
             "version": "10.0.22000",
-            "conditionText": "$isClient"
+            "conditionText": "Windows client"
           },
           {
             "version": "10.0.17763",
-            "conditionText": "else"
+            "conditionText": ""
           }
         ]
       },
