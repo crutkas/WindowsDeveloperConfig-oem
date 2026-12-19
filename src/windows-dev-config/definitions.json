@@ -380,12 +380,24 @@
       ],
       "install": {
         "method": "winget",
-        "intent": "install-or-upgrade",
-        "runtime": {
-          "manager": "pymanager",
-          "version": "3.14"
-        }
+        "intent": "install-or-upgrade"
       },
+      "operations": [
+        {
+          "name": "PythonRuntime",
+          "kind": "python-runtime",
+          "scope": "user",
+          "description": "Install the Python runtime with Python Install Manager",
+          "actions": [
+            "Full",
+            "Partial"
+          ],
+          "bestEffort": true,
+          "inputs": {
+            "version": "3.14"
+          }
+        }
+      ],
       "uninstall": {
         "order": 5,
         "additionalIds": [
@@ -507,11 +519,20 @@
       ],
       "install": {
         "method": "winget",
-        "intent": "install-or-upgrade",
-        "operations": [
-          "nvm-path-variables"
-        ]
+        "intent": "install-or-upgrade"
       },
+      "operations": [
+        {
+          "name": "NvmPathVariables",
+          "kind": "nvm-path-variables",
+          "description": "Let new terminals find nvm on PATH",
+          "actions": [
+            "Full",
+            "Partial"
+          ],
+          "bestEffort": true
+        }
+      ],
       "uninstall": {
         "order": 2,
         "operation": "nvm-cleanup"
@@ -836,17 +857,17 @@
   "phases": [
     {
       "id": "copilot",
-      "file": "copilot.ps1",
-      "function": "Invoke-CopilotPhase",
       "items": [
         {
           "name": "GitHubCopilotProfile",
           "kind": "step",
           "scope": "user",
           "description": "Add a GitHub Copilot profile to Windows Terminal",
+          "uninstallDescription": "Remove the Copilot Terminal fragment and icon",
           "actions": [
             "Full",
-            "Partial"
+            "Partial",
+            "Uninstall"
           ],
           "bestEffort": true
         },
@@ -855,8 +876,10 @@
           "kind": "step",
           "scope": "user",
           "description": "Install WinUI dotnet-new templates",
+          "uninstallDescription": "Uninstall the WinUI dotnet-new template package",
           "actions": [
-            "Full"
+            "Full",
+            "Uninstall"
           ],
           "bestEffort": true
         },
@@ -865,9 +888,11 @@
           "kind": "step",
           "scope": "user",
           "description": "Add win-dev-skills to the Copilot plugin marketplace",
+          "uninstallDescription": "Remove the win-dev-skills Copilot marketplace",
           "actions": [
             "Full",
-            "Partial"
+            "Partial",
+            "Uninstall"
           ],
           "bestEffort": true
         },
@@ -876,44 +901,10 @@
           "kind": "step",
           "scope": "user",
           "description": "Install the WinUI Copilot plugin from win-dev-skills",
+          "uninstallDescription": "Uninstall the WinUI Copilot plugin",
           "actions": [
             "Full",
-            "Partial"
-          ],
-          "bestEffort": true
-        },
-        {
-          "name": "CopilotFragmentCleanup",
-          "kind": "step",
-          "description": "Remove the Copilot Terminal fragment and icon",
-          "actions": [
-            "Uninstall"
-          ],
-          "bestEffort": true
-        },
-        {
-          "name": "WinUIPluginCleanup",
-          "kind": "step",
-          "description": "Uninstall the WinUI Copilot plugin",
-          "actions": [
-            "Uninstall"
-          ],
-          "bestEffort": true
-        },
-        {
-          "name": "WinSkillsMarketplaceCleanup",
-          "kind": "step",
-          "description": "Remove the win-dev-skills Copilot marketplace",
-          "actions": [
-            "Uninstall"
-          ],
-          "bestEffort": true
-        },
-        {
-          "name": "WinUITemplatesCleanup",
-          "kind": "step",
-          "description": "Uninstall the WinUI dotnet-new template package",
-          "actions": [
+            "Partial",
             "Uninstall"
           ],
           "bestEffort": true
@@ -922,8 +913,6 @@
     },
     {
       "id": "edge",
-      "file": "edge.ps1",
-      "function": "Invoke-EdgePhase",
       "items": [
         {
           "name": "EdgeNewTab",
@@ -959,8 +948,6 @@
     },
     {
       "id": "fonts",
-      "file": "fonts.ps1",
-      "function": "Invoke-FontsPhase",
       "items": [
         {
           "name": "CascadiaFonts",
@@ -987,14 +974,10 @@
     },
     {
       "id": "packages",
-      "file": "packages.ps1",
-      "function": "Invoke-PackagesPhase",
-      "parameter": "Packages"
+      "input": "packages"
     },
     {
       "id": "powershell-analyzer",
-      "file": "powershell-analyzer.ps1",
-      "function": "Invoke-PowerShellAnalyzerPhase",
       "items": [
         {
           "name": "PowerShellAnalyzerSettings",
@@ -1009,25 +992,16 @@
     },
     {
       "id": "powershell-profile",
-      "file": "powershell-profile.ps1",
-      "function": "Invoke-PowerShellProfilePhase",
       "items": [
         {
           "name": "OhMyPoshProfile",
           "kind": "step",
           "scope": "user",
           "description": "Add Oh My Posh init to the PowerShell 7 profile",
+          "uninstallDescription": "Remove managed Oh My Posh profile initialization",
           "actions": [
             "Full",
-            "Partial"
-          ],
-          "bestEffort": true
-        },
-        {
-          "name": "OhMyPoshProfileCleanup",
-          "kind": "step",
-          "description": "Remove managed Oh My Posh profile initialization",
-          "actions": [
+            "Partial",
             "Uninstall"
           ],
           "bestEffort": true
@@ -1036,8 +1010,6 @@
     },
     {
       "id": "prerequisites",
-      "file": "prerequisites.ps1",
-      "function": "Invoke-PrerequisitesPhase",
       "items": [
         {
           "name": "PowerShell7",
@@ -1063,9 +1035,17 @@
     },
     {
       "id": "registry-explorer",
-      "file": "registry-explorer.ps1",
-      "function": "Invoke-RegistryExplorerPhase",
       "items": [
+        {
+          "name": "ExplorerDisplayReset",
+          "kind": "step",
+          "description": "Explorer's display of hidden files, file extensions, and full paths",
+          "uninstallDescription": "Reset hidden files, file extensions, and full-path titles",
+          "actions": [
+            "Uninstall"
+          ],
+          "bestEffort": true
+        },
         {
           "name": "ShowFileExtensions",
           "kind": "registry",
@@ -1211,22 +1191,11 @@
             "type": "Binary",
             "value": "01 00 00 00 02 00 00 00"
           }
-        },
-        {
-          "name": "ExplorerDisplayReset",
-          "kind": "step",
-          "description": "Reset hidden files, file extensions, and full-path titles",
-          "actions": [
-            "Uninstall"
-          ],
-          "bestEffort": true
         }
       ]
     },
     {
       "id": "registry-system",
-      "file": "registry-system.ps1",
-      "function": "Invoke-RegistrySystemPhase",
       "items": [
         {
           "name": "Sudo",
@@ -1296,8 +1265,6 @@
     },
     {
       "id": "registry-taskbar-search",
-      "file": "registry-taskbar-search.ps1",
-      "function": "Invoke-RegistryTaskbarSearchPhase",
       "items": [
         {
           "name": "DoNotDisturb",
@@ -1444,8 +1411,6 @@
     },
     {
       "id": "rust-toolchain",
-      "file": "rust-toolchain.ps1",
-      "function": "Invoke-RustToolchainPhase",
       "items": [
         {
           "name": "RustStableToolchain",
@@ -1460,8 +1425,6 @@
     },
     {
       "id": "terminal",
-      "file": "terminal.ps1",
-      "function": "Invoke-TerminalPhase",
       "items": [
         {
           "name": "DarkTheme",
@@ -1470,7 +1433,8 @@
           "description": "Force dark app/system theme",
           "actions": [
             "Full",
-            "Partial"
+            "Partial",
+            "Uninstall"
           ],
           "bestEffort": true,
           "settings": [
@@ -1503,17 +1467,10 @@
           "kind": "step",
           "scope": "user",
           "description": "Set PowerShell 7 as the default Windows Terminal profile",
+          "uninstallDescription": "Remove Terminal defaults and PowerShell, Copilot, and Ubuntu profiles",
           "actions": [
             "Full",
-            "Partial"
-          ],
-          "bestEffort": true
-        },
-        {
-          "name": "TerminalReset",
-          "kind": "step",
-          "description": "Remove Terminal defaults and PowerShell, Copilot, and Ubuntu profiles",
-          "actions": [
+            "Partial",
             "Uninstall"
           ],
           "bestEffort": true
@@ -1522,8 +1479,6 @@
     },
     {
       "id": "typescript",
-      "file": "typescript.ps1",
-      "function": "Invoke-TypeScriptPhase",
       "items": [
         {
           "name": "TypeScriptCompiler",
@@ -1538,9 +1493,7 @@
     },
     {
       "id": "visual-studio",
-      "file": "visual-studio.ps1",
-      "function": "Invoke-VisualStudioPhase",
-      "parameter": "Components",
+      "input": "components",
       "effect": "visualstudio.components",
       "items": [
         {
@@ -1556,9 +1509,7 @@
     },
     {
       "id": "vscode-extensions",
-      "file": "vscode-extensions.ps1",
-      "function": "Invoke-VSCodeExtensionsPhase",
-      "parameter": "Extensions",
+      "input": "extensions",
       "effect": "vscode.extensions",
       "items": [
         {
@@ -1574,16 +1525,16 @@
     },
     {
       "id": "wsl",
-      "file": "wsl.ps1",
-      "function": "Invoke-WslPhase",
       "items": [
         {
           "name": "WslComponents",
           "kind": "step",
           "description": "Install WSL platform components",
+          "uninstallDescription": "Delete the Ubuntu distribution and its data, then uninstall WSL",
           "actions": [
             "Full",
-            "Partial"
+            "Partial",
+            "Uninstall"
           ],
           "bestEffort": true
         },
@@ -1594,7 +1545,8 @@
           "description": "Install the default Ubuntu distro",
           "actions": [
             "Full",
-            "Partial"
+            "Partial",
+            "Uninstall"
           ],
           "bestEffort": true,
           "settings": [
@@ -1609,15 +1561,6 @@
               }
             }
           ]
-        },
-        {
-          "name": "WslCleanup",
-          "kind": "step",
-          "description": "Delete Ubuntu and its data, then uninstall WSL",
-          "actions": [
-            "Uninstall"
-          ],
-          "bestEffort": true
         }
       ]
     }
@@ -2175,7 +2118,7 @@
       "name": "Python",
       "title": "Python",
       "group": "developer",
-      "description": "PowerShell 7, Python 3.14, and uv",
+      "description": "PowerShell 7, Python, and uv",
       "actions": [
         "Full"
       ],

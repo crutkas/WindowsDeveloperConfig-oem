@@ -128,11 +128,13 @@ try {
 # The widgets setting is declared as a machine policy and still describes the same registry value.
 function Get-DevConfigSkipId { param([string] $Name) "registry-taskbar-search/$Name" }
 function New-DevConfigStep { param($Name, $Description, [switch] $BestEffort, $Check, $Apply, $ArgumentList, [string[]] $SkipIds) [pscustomobject]@{ Name = $Name; BestEffort = [bool]$BestEffort; ArgumentList = $ArgumentList; SkipIds = $SkipIds } }
-function Invoke-DevConfigSteps { param($Steps) $Steps }
+# The definitions build the steps; the phase registers none of its own for registry settings.
+function Invoke-DevConfigSteps { param($Steps, $Packages = @()) Resolve-DevConfigPlanSteps -Operations @($Steps) -Packages $Packages }
 . (Join-Path $sourceRoot 'steps\_definitions.ps1')
 . (Join-Path $sourceRoot 'steps\registry-taskbar-search.ps1')
 # The phase builds its settings from definitions.json.
 $Script:DevConfigPhaseName = 'registry-taskbar-search'
+$Script:DevConfigPhaseSteps = $null
 foreach ($action in 'Full', 'Uninstall') {
     $Script:DevConfigAction = $action
     $steps = @(Invoke-RegistryTaskbarSearchPhase)

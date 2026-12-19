@@ -34,8 +34,8 @@
 | Key | Contents |
 | --- | --- |
 | `bootstrap` | `path` plus `parameters`: every parameter with its `type`, `default`, `values` (ValidateSet), and `pattern` (ValidatePattern). |
-| `packages` | `name`, `displayName`, winget `ids` with their conditions and `detect` hints, `install` (method, `intent`: `install-or-upgrade` or `install-if-missing` for packages that update themselves, runtime version, operations), and `uninstall` (keep, order, additional ids, operation). |
-| `phases` | Each phase file's settings (`kind: registry`: key, value, type, reset value, and `policy` for one set through local Group Policy) and steps (`kind: step`, with any settings they apply themselves), with the `actions` that run them. Workloads that pass a phase packages, components, or extensions name the `parameter`; a components or extensions phase also names its `effect` (`visualstudio.components` or `vscode.extensions`). |
+| `packages` | `name`, `displayName`, winget `ids` with their conditions and `detect` hints, `install` (method, `intent`: `install-or-upgrade` or `install-if-missing` for packages that update themselves), its own `operations` after it installs (`kind` `python-runtime` with `inputs.version`, or `nvm-path-variables`, each with `actions`), `settings`, and `uninstall` (keep, order, additional ids, operation). |
+| `phases` | Each phase's operations, in the order they run: settings (`kind: registry`: key, value, type, reset value, and `policy` for one set through local Group Policy) and steps (`kind: step`, with `settings` they apply and an `uninstallDescription` when Uninstall cleans them up), with the `actions` that run them. A phase that takes a workload's list names its `input` (`packages`, `components`, or `extensions`); a components or extensions phase also names its `effect` (`visualstudio.components` or `vscode.extensions`). |
 | `workloads` | `kind` (`devconfig` runs phases; `ai-scenario` runs `Workloads/<id>/install.ps1`), display text, `actions`, `minimumOSVersion`, notes, the phases with their `steps`, `packages`, `components`, and `extensions`, `launchers`, and for `local-ai` its `runtimes`. |
 
 ## Showing items
@@ -52,14 +52,14 @@ The file says what setup does, not what state the machine is in. Show it; don't 
 
 ## Notes
 
-- **IDs are stable.** Item IDs are `<phase id>/<name>` (for example `registry-system/Sudo`); `-Skip` and progress events use them. Package IDs are winget IDs. Workload IDs are the `-Workload` and `-Scenario` names.
-- **What runs for an action.** A workload runs each phase whose `actions` include it (all of them when `actions` is absent), in order; on Uninstall, in `uninstallPhaseOrder`. In a phase, an item runs when its `actions` include the action and, if the workload lists `steps`, it's one of them. On Uninstall a registry item is set to `resetValue`, or its value is removed when there's none.
+- **IDs are stable.** Item IDs are `<phase id>/<name>` (for example `registry-system/Sudo`), the same for every action: Uninstall resets or cleans up an item under its own ID. Packages, their operations, and their settings are `packages/<name>` (for example `packages/Python`, `packages/PythonRuntime`). `-Skip`, a workload's `steps`, and progress events use these IDs; `-Skip` also takes a package's winget IDs. Workload IDs are the `-Workload` and `-Scenario` names.
+- **What runs for an action.** The definitions decide; the scripts only implement each operation, and a phase that implements one the definitions don't declare, or leaves one out, fails before it changes anything. A workload runs each phase whose `actions` include it (all of them when `actions` is absent), in order; on Uninstall, in `uninstallPhaseOrder`. In a phase, setup runs the items in the order listed, and Uninstall in reverse. An item runs when its `actions` include the action and, if the workload lists `steps`, it's one of them. On Uninstall a registry item is set to `resetValue`, or its value is removed when there's none; a step's settings are reset, then its cleanup runs if it has an `uninstallDescription`. The packages phase installs each package the workload lists, then its operations and settings; Uninstall undoes those, then removes the packages in `uninstall.order`. Every Uninstall operation is best-effort.
 - **Alternatives.** A value that depends on the machine is `{ "oneOf": [ { "when": <condition>, "value": ... } ] }`. Use the first entry whose condition matches. A condition is exactly one of `{ "architecture": "AMD64" | "ARM64" }`, `{ "edition": "client" | "server" }`, or `{ "default": true }`, which matches every machine. A package's `ids` uses the same conditions.
 - **`displayName` can be `null`.** Fall back to `name`.
 - **`oneLiner` is for display.** Run the bootstrap with `-Ref <sha>` instead, so what runs matches the catalog.
 - **Not here yet:** the AI support matrix stays in [`Workloads/_common/ai-catalog.psd1`](../Workloads/_common/ai-catalog.psd1) for now.
 
-## Run progress events (v1)
+## Run progress events (v1.1)
 
 `bootstrap.ps1 -Progress` (or `dev-config.ps1 -Progress`) makes a preset or workload run
 write machine-readable progress. It is opt-in and additive: the console text and the
@@ -89,10 +89,11 @@ log stay as they are. `-Progress` cannot be combined with `-Scenario`.
 
 | `event` | Extra fields | When |
 | --- | --- | --- |
-| `run.start` | `action`, `workload`, `phaseCount` | A fresh run starts. Once per run. |
-| `run.resume` | `action`, `workload`, `phaseCount` | The run continues after the reboot. |
+| `run.start` | `action`, `workload`, `phaseCount`, `minor` | A fresh run starts. Once per run. |
+| `run.resume` | `action`, `workload`, `phaseCount`, `minor` | The run continues after the reboot. |
 | `phase.start` | `index` (1-based), `count`, `id` (phase file name, such as `registry-system`), `title`, `scope` (`machine` or `user`; absent when one process runs every step, as in cleanup) | Before each phase. A phase file with steps for both phases starts once in each, machine phases first, numbered together. |
 | `step.start` | `id`, `title` | Before a step that isn't already done is applied (the console's `->` line). |
+| `step.progress` | `id`, `phase`, `stage` (`downloading` or `installing`), optional `percent` (0-100), optional `bytes` and `total` (downloaded and expected bytes) | While a package installs or upgrades, between its `step.start` and `step.end`. At most four a second per step; a new `stage` is always written. |
 | `step.end` | `id`, `status`, optional `message`, optional `hresult` | Each step's result. |
 | `reboot.pending` | `reason` (`restartRequired`) | Setup is about to restart Windows, after `run.end`. A `-RestartWhenNeeded` resume task appends `run.resume` with the same `runId`; running the same command again starts a new file. |
 | `run.end` | `status` (`completed` or `failed`), `exitCode` (`0`, `1`, or `3010` when a restart is needed), `changed`, `alreadyOk`, `flagged`, `restartRequired`, optional `message` | The run finished or stopped. Once per run: after the user phase, or after a machine phase that failed, since the user phase then doesn't start. Counts are the console summary's, cover both phases and include steps before the reboot. |
@@ -102,16 +103,22 @@ continues), `restartPending` (finishes after Windows restarts), `skipped` (left 
 `-Skip`; never checked) or `failed` (the run stops). `hresult` (`0x` plus 8 hex digits) is only
 present when the failure carried a specific one. Step `id` is `<phase>/<step>`, the same
 id `definitions.json` uses for settings and steps. Package
-steps are `packages/<name>`, where `<name>` is the package's `name`. Uninstall
-uses the cleanup step names: `packages/<name>Cleanup` for a package (except
-`packages/UvCleanup` for `UV` and `packages/NvmCleanup` for `nvmForNode`), `<phase>/<name>Reset`
-for a setting, and `<phase>/<name>` for the other items whose `actions` include `Uninstall`. After the
+steps are `packages/<name>`, where `<name>` is the name of the package, or of its operation or setting. Uninstall
+uses the same ids: removing a package, resetting a setting, and cleaning up a step each report
+the item's own id. After the
 reboot a phase whose steps are all done prints one summary line on the console, but
 still reports a `step.end` with `alreadyOk` for each step. If the saved run state is
 missing after the reboot, the resumed run starts a new file with a new `runId`,
 beginning with `run.resume`.
 
-Compatibility: within `v: 1`, changes are additive only. New events and new optional
+`step.progress` comes from the WinGet module's own progress, so a run that falls back to `winget.exe`
+reports none, and a package step can go from `step.start` straight to `step.end`. `bytes` and
+`total` are only present while a download's size is known; the module reports them in
+tenths of a MB, so they are approximate. `percent` is absent when the module doesn't report one.
+
+Compatibility: within `v: 1`, changes are additive only. `minor` on `run.start` and
+`run.resume` says which additions a run can write: `1` adds `step.progress`; a run
+without `minor` writes none of them. New events and new optional
 fields may appear, so ignore ones you don't know. Existing fields keep their names,
 types and meaning. Anything else is `v: 2`. Treat `message` and `title` as untrusted
 display text. The signed release carries `-Progress` only after these scripts are signed
@@ -126,4 +133,4 @@ pwsh -NoProfile -File .\src\tools\generate-catalog.ps1          # check, update 
 pwsh -NoProfile -File .\src\tools\generate-catalog.ps1 -Check   # verify, as CI does
 ```
 
-The check fails when a workload names a phase, package, or step that isn't defined; a launcher passes arguments other than its workload's, or an action the workload doesn't support; a launcher exists that no workload lists; `bootstrap.parameters` differs from `bootstrap.ps1`; a phase file decides by action itself; or the digest or a generated docs table is stale. The tables between `<!-- generated from definitions.json: ... -->` markers in `windows-dev-config/README.md`, `workloads.md`, and `ai-workloads.md` are written from the definitions; don't edit them by hand.
+The check fails when a workload names a phase, package, or step that isn't defined; a launcher passes arguments other than its workload's, or an action the workload doesn't support; a launcher exists that no workload lists; `bootstrap.parameters` differs from `bootstrap.ps1`; two operations share an ID; a phase has no `steps/<id>.ps1`; or the digest or a generated docs table is stale. Launchers are checked with `bootstrap.ps1`'s own `Assert-DevConfigBootstrapArguments`. Which operations each phase runs, and in what order, is checked by `src/tests/catalog/unit.ps1`: it runs every phase in plan-only mode and compares the plan with the definitions. The tables between `<!-- generated from definitions.json: ... -->` markers in `windows-dev-config/README.md`, `workloads.md`, and `ai-workloads.md` are written from the definitions; don't edit them by hand.

@@ -438,7 +438,7 @@ if ($Script:DevConfigProgress -and $AllowUnsigned -and $progressDir -eq $PSScrip
 if ($Script:DevConfigProgress) {
     $progressPath = Join-Path $progressDir "$Workload-progress.jsonl"
     $runEvent = if ($Script:DevConfigResumed) { 'run.resume' } else { 'run.start' }
-    $runData = [ordered]@{ action = $Action; workload = $Workload; phaseCount = $phaseTotal }
+    $runData = [ordered]@{ action = $Action; workload = $Workload; phaseCount = $phaseTotal; minor = $Script:DevConfigProgressMinor }
     if ($RelayMachineProgress) {
         # Started in a task from an elevated window: the machine phase has finished, so its events are copied in first,
         # its run.start among them.
