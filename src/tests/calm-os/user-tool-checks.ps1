@@ -14,7 +14,8 @@ function Import-DevConfigSteps {
         'Test-DevConfigUserTool', 'Get-DevConfigSystemToolPath', 'Get-DevConfigUnelevatedScript', 'Update-DevConfigSessionPath',
         'Invoke-DevConfigCleanupCommand', 'Invoke-DevConfigProcess', 'Get-DevConfigRunsForSignedInUser', 'Test-DevConfigIsLocalBuiltInAdministrator', 'Get-DevConfigSessionId', 'Invoke-DevConfigNativeCommand',
         'Reset-DevConfigModulePath', 'Get-DevConfigProgramFilesRoots', 'Test-DevConfigIsAdmin', 'Get-DevConfigPathValue',
-        'New-DevConfigUserOutputFile', 'Read-DevConfigUserOutputFile', 'New-DevConfigAdminOnlyFolder') {
+        'New-DevConfigUserOutputFile', 'Read-DevConfigUserOutputFile', 'New-DevConfigAdminOnlyFolder', 'Resolve-DevConfigWinGetPath',
+        'Test-DevConfigWinGetStartedBefore', 'Test-DevConfigLaunchFailure', 'Wait-DevConfigWinGetPath', 'Invoke-DevConfigWinGetExe') {
         Set-Item -Path "Function:\script:$name" -Value (Get-Item "Function:\$name").ScriptBlock
     }
 }
@@ -128,6 +129,40 @@ try {
         $script:packages = @($script:packages | Select-Object -First 2)
         Assert ($null -eq (Get-DevConfigSystemToolPath -Name 'winget.exe')) 'A copy outside Program Files\WindowsApps must be refused.'
         Remove-Item Function:\script:Get-AppxPackage
+    }
+
+    Check 'Elevated, every winget.exe lookup checks the App Installer folder again and never falls back to PATH' {
+        Set-PathFixture -Admin $true -SignedInUser $true -Flag $true
+        $planted = Join-Path $work 'planted'
+        New-Item -ItemType Directory -Path $planted -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $planted 'winget.exe'), '')
+        $env:Path = "$planted;$originalPath"
+        $script:found = $winget
+        $script:adminOnly = $true
+        $script:checked = @()
+        $script:runs = @()
+        function script:Get-DevConfigSystemToolPath { param($Name) $script:found }
+        function script:Test-DevConfigAdminOnlyDirectory { param($Path) $script:checked += $Path; $script:adminOnly }
+        function script:Invoke-DevConfigNativeCommand { param($FilePath, $Arguments, $TimeoutSeconds) $script:runs += $FilePath; [pscustomobject]@{ ExitCode = 0; Output = '' } }
+        Assert ((Resolve-DevConfigWinGetPath) -eq $winget) 'The App Installer copy must be used.'
+        Assert ((Resolve-DevConfigWinGetPath) -eq $winget) 'The App Installer copy must be used again.'
+        Assert ($script:checked.Count -eq 2 -and @($script:checked | Where-Object { $_ -ne $wingetDir }).Count -eq 0) "Each lookup must check its folder: $($script:checked -join ', ')"
+
+        $script:adminOnly = $false
+        Assert ($null -eq (Resolve-DevConfigWinGetPath)) 'A folder others can change must be refused, with no other choice.'
+        $script:adminOnly = $true
+        $script:found = $null
+        Assert ($null -eq (Resolve-DevConfigWinGetPath)) 'Without App Installer there must be no winget.exe, even with one on PATH.'
+
+        $script:DevConfigWinGetStarted = $false
+        $threw = $false
+        try { $null = Invoke-DevConfigWinGetExe -Arguments @('--version') } catch [Management.Automation.CommandNotFoundException] { $threw = $true }
+        Assert ($threw -and $script:runs.Count -eq 0) "Nothing may run when no trusted winget.exe is found: $($script:runs -join ', ')"
+
+        Set-PathFixture -Admin $false -SignedInUser $true -Flag $true
+        Assert ((Resolve-DevConfigWinGetPath) -eq (Join-Path $planted 'winget.exe')) 'Unelevated, winget.exe comes from PATH as before.'
+        $env:Path = $originalPath
+        Remove-Variable -Name DevConfigWinGetStarted -Scope Script -ErrorAction SilentlyContinue
     }
 
     Check 'Per-user tools run as the signed-in user, and in this process for another account' {

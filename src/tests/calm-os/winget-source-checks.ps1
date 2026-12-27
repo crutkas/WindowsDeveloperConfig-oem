@@ -11,6 +11,7 @@ Set-StrictMode -Version Latest
 if (-not $StepsDirectory) {
     $StepsDirectory = Join-Path $PSScriptRoot '..\..\windows-dev-config\steps'
 }
+. (Join-Path $StepsDirectory '_environment.ps1')
 . (Join-Path $StepsDirectory '_retry.ps1')
 . (Join-Path $StepsDirectory '_winget.ps1')
 . (Join-Path $StepsDirectory '_step-runner.ps1')
@@ -66,6 +67,7 @@ function Read-MockResult([string] $Command) {
     if ($result -is [Exception]) { throw $result }
     return $result
 }
+function Resolve-DevConfigWinGetPath { 'winget.exe' }
 function Invoke-DevConfigNativeCommand($FilePath, $Arguments) {
     Assert ($FilePath -eq 'winget.exe') "Unexpected executable: $FilePath"
     Read-MockResult "$FilePath $($Arguments -join ' ')"

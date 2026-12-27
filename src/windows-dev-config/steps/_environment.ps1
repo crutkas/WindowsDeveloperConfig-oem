@@ -189,6 +189,113 @@ function Invoke-DevConfigNativeCommand {
     }
 }
 
+# The winget.exe to run now, or $null. Elevated for the signed-in user it comes only from the App Installer package in
+# a folder only administrators can change, checked on every call: App Installer can update itself during a run, which
+# replaces the versioned folder PATH still names.
+function Resolve-DevConfigWinGetPath {
+    if ((Test-Path Variable:Script:DevConfigMachinePathOnly) -and $Script:DevConfigMachinePathOnly -and (Test-DevConfigIsAdmin)) {
+        $candidate = Get-DevConfigSystemToolPath -Name 'winget.exe'
+        if ($candidate -and (Test-DevConfigAdminOnlyDirectory -Path ([IO.Path]::GetDirectoryName($candidate)))) {
+            return $candidate
+        }
+        return $null
+    }
+    $command = Get-Command -Name 'winget.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($command) { return $command.Source }
+    return $null
+}
+
+# Once winget.exe has started in this run, a later failure to start means App Installer is mid-update, not missing.
+function Test-DevConfigWinGetStartedBefore {
+    return (Test-Path Variable:Script:DevConfigWinGetStarted) -and $Script:DevConfigWinGetStarted
+}
+
+# Whether a command failed to start, as opposed to starting and failing. Only then is it safe to run it again.
+function Test-DevConfigLaunchFailure {
+    param(
+        [Parameter(Mandatory)] [Exception] $Exception
+    )
+    for ($e = $Exception; $null -ne $e; $e = $e.InnerException) {
+        if ($e -is [TimeoutException]) { return $false }
+        if ($e -is [Management.Automation.CommandNotFoundException] -or
+            $e -is [Management.Automation.ApplicationFailedException] -or
+            $e -is [ComponentModel.Win32Exception]) {
+            return $true
+        }
+    }
+    return $false
+}
+
+# Waits for App Installer to finish replacing winget.exe, trying winget --version, which changes nothing, every few
+# seconds. Returns the path that starts, or $null after about $TimeoutSeconds. One-second sleeps let a cancelled run
+# stop it promptly.
+function Wait-DevConfigWinGetPath {
+    param(
+        [Parameter(Mandatory)] [string] $Reason,
+        [ValidateRange(1, 3600)] [int] $TimeoutSeconds = 120,
+        [ValidateRange(1, 60)] [int] $PollSeconds = 5
+    )
+    Write-Host "  winget.exe could not start ($Reason). App Installer may be updating; waiting up to $TimeoutSeconds seconds for it." -ForegroundColor Yellow
+    $waited = 0
+    $nextNote = 30
+    while ($waited -lt $TimeoutSeconds) {
+        for ($i = 0; $i -lt $PollSeconds -and $waited -lt $TimeoutSeconds; $i++) {
+            Start-Sleep -Seconds 1
+            $waited++
+        }
+        $path = Resolve-DevConfigWinGetPath
+        if ($path) {
+            $started = $true
+            try {
+                $null = Invoke-DevConfigNativeCommand -FilePath $path -Arguments @('--version') -TimeoutSeconds 30
+            } catch {
+                $started = -not (Test-DevConfigLaunchFailure -Exception $_.Exception)
+            }
+            if ($started) {
+                Write-Host "  winget.exe starts again after about $waited seconds: $path" -ForegroundColor DarkGray
+                return $path
+            }
+        }
+        if ($waited -ge $nextNote -and $waited -lt $TimeoutSeconds) {
+            Write-Host "  still waiting for winget.exe -- ${waited}s so far" -ForegroundColor DarkGray
+            $nextNote += 30
+        }
+    }
+    Write-Host "  winget.exe still could not start after $TimeoutSeconds seconds." -ForegroundColor Yellow
+    return $null
+}
+
+# Runs winget.exe and returns its exit code and output. If it can't start after it has started earlier in this run, it
+# waits for App Installer and tries once more. A winget.exe that started is never run again.
+function Invoke-DevConfigWinGetExe {
+    param(
+        [string[]] $Arguments = @(),
+        [ValidateRange(0, 86400)] [int] $TimeoutSeconds = 0,
+        [ValidateRange(1, 3600)] [int] $WaitSeconds = 120
+    )
+    $path = Resolve-DevConfigWinGetPath
+    $failure = $null
+    if ($path) {
+        try {
+            $result = Invoke-DevConfigNativeCommand -FilePath $path -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds
+            $Script:DevConfigWinGetStarted = $true
+            return $result
+        } catch {
+            if (-not (Test-DevConfigLaunchFailure -Exception $_.Exception)) {
+                $Script:DevConfigWinGetStarted = $true
+                throw
+            }
+            $failure = $_.Exception
+        }
+    } else {
+        $failure = [Management.Automation.CommandNotFoundException]::new('winget.exe was not found. Install or repair App Installer from the Microsoft Store, then run setup again.')
+    }
+    if (-not (Test-DevConfigWinGetStartedBefore)) { throw $failure }
+    $path = Wait-DevConfigWinGetPath -Reason $failure.Message.Split("`n")[0].Trim() -TimeoutSeconds $WaitSeconds
+    if (-not $path) { throw $failure }
+    Write-Host "  Retrying: winget $($Arguments -join ' ')" -ForegroundColor DarkGray
+    return Invoke-DevConfigNativeCommand -FilePath $path -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds
+}
 function Invoke-DevConfigCleanupCommand {
     param(
         [Parameter(Mandatory)] [string] $FilePath,
@@ -200,6 +307,8 @@ function Invoke-DevConfigCleanupCommand {
     # As the user, the name resolves through the user's own PATH, not the elevated one.
     $result = if ($Unelevated) {
         Invoke-DevConfigUserTool -Name $FilePath -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds
+    } elseif ($FilePath -in @('winget', 'winget.exe')) {
+        Invoke-DevConfigWinGetExe -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds
     } else {
         $command = Get-Command $FilePath -CommandType Application -ErrorAction Stop | Select-Object -First 1
         Invoke-DevConfigNativeCommand -FilePath $command.Source -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds

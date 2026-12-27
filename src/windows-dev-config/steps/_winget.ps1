@@ -297,7 +297,7 @@ function Invoke-DevConfigWingetCli {
     param(
         [Parameter(Mandatory)] [string[]] $Arguments
     )
-    return Invoke-DevConfigNativeCommand -FilePath 'winget.exe' -Arguments $Arguments
+    return Invoke-DevConfigWinGetExe -Arguments $Arguments
 }
 
 function Test-DevConfigWingetSourceFailure {
@@ -343,7 +343,7 @@ function Invoke-DevConfigWingetSourceOperation {
 
 # App Execution Alias stubs can exist without a registered App Installer package, so invoke winget.exe.
 function Test-DevConfigWingetCliUsable {
-    if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
+    if (-not (Resolve-DevConfigWinGetPath) -and -not (Test-DevConfigWinGetStartedBefore)) {
         return $false
     }
     try {
@@ -377,8 +377,8 @@ function Get-DevConfigWinGetVersion {
         [switch] $CliOnly
     )
 
-    # Skip the call when the alias is missing so a bare machine does not log a failed launch.
-    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+    # Skip the call when winget.exe is missing and never ran, so a bare machine does not log a failed launch.
+    if ((Resolve-DevConfigWinGetPath) -or (Test-DevConfigWinGetStartedBefore)) {
         try {
             $result = Invoke-DevConfigWingetCli -Arguments @('--version')
             if ($result.ExitCode -eq 0) {
@@ -647,19 +647,13 @@ function Test-DevConfigWinGetReadBack {
         [Parameter(Mandatory)] [string] $Id
     )
     try {
-        # App Installer can update while setup runs, leaving the folder PATH named at the start unrunnable, so the
-        # read-back finds the current copy each time.
-        $winget = if (Get-Command -Name Get-DevConfigSystemToolPath -CommandType Function -ErrorAction SilentlyContinue) { Get-DevConfigSystemToolPath -Name 'winget.exe' }
-        if (-not $winget) {
-            if (-not (Test-DevConfigWingetCliUsable)) { return $null }
-            $winget = 'winget.exe'
-        }
-        $listed = Invoke-DevConfigNativeCommand -FilePath $winget -TimeoutSeconds 120 `
+        if (-not (Test-DevConfigWinGetStartedBefore) -and -not (Test-DevConfigWingetCliUsable)) { return $null }
+        $listed = Invoke-DevConfigWinGetExe -TimeoutSeconds 120 `
             -Arguments @('list', '--id', $Id, '--exact', '--source', 'winget', '--accept-source-agreements', '--disable-interactivity')
         if ($listed.ExitCode -eq $Script:DevConfigWingetNotFound) { return $false }
         if ($listed.ExitCode -ne 0) { return $null }
         if ($Operation -eq 'Install') { return $true }
-        $upgrade = Invoke-DevConfigNativeCommand -FilePath $winget -TimeoutSeconds 120 `
+        $upgrade = Invoke-DevConfigWinGetExe -TimeoutSeconds 120 `
             -Arguments @('list', '--id', $Id, '--exact', '--source', 'winget', '--upgrade-available', '--accept-source-agreements', '--disable-interactivity')
         if ($upgrade.ExitCode -eq $Script:DevConfigWingetNotFound) { return $true }
         if ($upgrade.ExitCode -ne 0) { return $null }
@@ -760,17 +754,13 @@ function Invoke-DevConfigWinGetCliFallback {
         [Parameter(Mandatory)] [string] $Reason
     )
     $verb = if ($Operation -eq 'Install') { 'install' } else { 'upgrade' }
-    $winget = if (Get-Command -Name Get-DevConfigSystemToolPath -CommandType Function -ErrorAction SilentlyContinue) { Get-DevConfigSystemToolPath -Name 'winget.exe' }
-    if (-not $winget) {
-        if (-not (Test-DevConfigWingetCliUsable)) {
-            throw [InvalidOperationException]::new("The WinGet module process for $verb $Id $Reason, and winget.exe isn't usable.")
-        }
-        $winget = 'winget.exe'
+    if (-not (Test-DevConfigWinGetStartedBefore) -and -not (Test-DevConfigWingetCliUsable)) {
+        throw [InvalidOperationException]::new("The WinGet module process for $verb $Id $Reason, and winget.exe isn't usable.")
     }
     Write-Host "  The WinGet module process for $verb $Id $Reason Using winget.exe instead." -ForegroundColor Yellow
     $arguments = if ($Operation -eq 'Install') { Get-DevConfigWingetInstallArguments -Id $Id -DisableInteractivity } else { Get-DevConfigWingetUpgradeArguments -Id $Id -DisableInteractivity }
     try {
-        $r = Invoke-DevConfigNativeCommand -FilePath $winget -Arguments $arguments -TimeoutSeconds $Script:DevConfigWinGetModuleTimeoutSeconds
+        $r = Invoke-DevConfigWinGetExe -Arguments $arguments -TimeoutSeconds $Script:DevConfigWinGetModuleTimeoutSeconds
     } catch [TimeoutException] {
         if (Test-DevConfigWinGetReadBack -Operation $Operation -Id $Id) {
             return New-DevConfigWinGetModuleResult -Succeeded $true -Status 'ConfirmedByReadBack'

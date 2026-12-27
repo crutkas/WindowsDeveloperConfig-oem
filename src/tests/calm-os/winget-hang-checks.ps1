@@ -94,7 +94,8 @@ try {
     Check 'The read-back finds the current winget.exe, not the one PATH named before App Installer updated' {
         # On a lived-in machine App Installer updated mid-run; the folder on PATH then refused to run ("Access is denied").
         $script:ran = [Collections.Generic.List[string]]::new()
-        function Get-DevConfigSystemToolPath { param($Name) 'C:\Program Files\WindowsApps\Microsoft.DesktopAppInstaller_1.30.319.0_x64__8wekyb3d8bbwe\winget.exe' }
+        function Resolve-DevConfigWinGetPath { 'C:\Program Files\WindowsApps\Microsoft.DesktopAppInstaller_1.30.319.0_x64__8wekyb3d8bbwe\winget.exe' }
+        $Script:DevConfigWinGetStarted = $true
         function Invoke-DevConfigNativeCommand {
             param($FilePath, $Arguments, $TimeoutSeconds)
             $script:ran.Add($FilePath)
@@ -106,14 +107,15 @@ try {
             Assert ((& $realReadBack -Operation Update -Id 'Example.Tool') -eq $true) 'A current package must read back as upgraded.'
             Assert (@($script:ran | Where-Object { $_ -notlike '*DesktopAppInstaller_1.30.319.0*' }).Count -eq 0) "It ran $($script:ran -join ', ')"
         } finally {
-            Remove-Item Function:\Get-DevConfigSystemToolPath, Function:\Invoke-DevConfigNativeCommand -ErrorAction SilentlyContinue
+            Remove-Item Function:\Resolve-DevConfigWinGetPath, Function:\Invoke-DevConfigNativeCommand -ErrorAction SilentlyContinue
         }
     }
 
     Check 'When the module process cannot run, winget.exe does the install, under the same deadline' {
         Use-Module Crash
         $script:ran = [Collections.Generic.List[string]]::new()
-        function Get-DevConfigSystemToolPath { param($Name) 'C:\Program Files\WindowsApps\Microsoft.DesktopAppInstaller_1.30.319.0_x64__8wekyb3d8bbwe\winget.exe' }
+        function Resolve-DevConfigWinGetPath { 'C:\Program Files\WindowsApps\Microsoft.DesktopAppInstaller_1.30.319.0_x64__8wekyb3d8bbwe\winget.exe' }
+        $Script:DevConfigWinGetStarted = $true
         function Invoke-DevConfigNativeCommand {
             param($FilePath, $Arguments, $TimeoutSeconds)
             $script:ran.Add("$FilePath $($Arguments -join ' ') timeout=$TimeoutSeconds")
@@ -125,7 +127,7 @@ try {
             Assert ($script:ran[0] -like '*DesktopAppInstaller_1.30.319.0*winget.exe install --id Example.Tool --exact*--disable-interactivity timeout=20') "Unexpected command: $($script:ran[0])"
             Assert (@(Get-ChildPids).Count -eq 1) 'The module process must have been tried first.'
         } finally {
-            Remove-Item Function:\Get-DevConfigSystemToolPath, Function:\Invoke-DevConfigNativeCommand -ErrorAction SilentlyContinue
+            Remove-Item Function:\Resolve-DevConfigWinGetPath, Function:\Invoke-DevConfigNativeCommand -ErrorAction SilentlyContinue
         }
     }
     Check 'A module install that returns reports its result without a read-back' {        Use-Module Ok
