@@ -355,9 +355,11 @@ function Get-DevConfigSystemToolPath {
         return $null
     }
     $roots = @(Get-DevConfigProgramFilesRoots)
-    if (Get-Command 'Get-AppxPackage' -ErrorAction SilentlyContinue) {
+    # Never an external file: a folder on an elevated PATH may still be one the user can write.
+    $getAppx = Get-Command -Name 'Get-AppxPackage' -CommandType Cmdlet, Function -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($getAppx) {
         # The family name carries the publisher's hash, so only Microsoft's own App Installer matches it.
-        foreach ($package in @(Get-AppxPackage -Name Microsoft.DesktopAppInstaller -ErrorAction SilentlyContinue |
+        foreach ($package in @(& $getAppx -Name Microsoft.DesktopAppInstaller -ErrorAction SilentlyContinue |
             Where-Object { $_.PackageFamilyName -eq 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' } |
             Sort-Object { [version]$_.Version } -Descending)) {
             if (-not $package.InstallLocation) { continue }
