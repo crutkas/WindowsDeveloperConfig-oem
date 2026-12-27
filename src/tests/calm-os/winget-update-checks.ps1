@@ -45,6 +45,7 @@ function Use-Update([int] $StartsAfter = 1, [int] $GoneFor = 2, [switch] $NeverR
     $script:userExitCode = 0
     $Script:DevConfigWinGetStarted = $false
     $Script:DevConfigWinGetWaitExpired = $false
+    $Script:DevConfigWinGetUserWaitExpired = $false
     Remove-Variable -Name DevConfigWingetAllVersions -Scope Script -ErrorAction SilentlyContinue
 }
 function Resolve-DevConfigWinGetPath {
@@ -160,6 +161,23 @@ Check 'After a wait runs out, later calls fail at once until winget.exe starts a
     $script:sleeps = 0
     try { $null = Invoke-DevConfigWinGetExe -Arguments @('uninstall', 'D.Four') 6>$null } catch { Write-Verbose $_.Exception.Message }
     Assert ($script:sleeps -eq 120) "Once winget.exe started again, the next failure must wait again, not $($script:sleeps) seconds."
+
+    # The user's side reports through a task the user controls; its wait running out must not stop the elevated side's.
+    Use-Update -StartsAfter 1 -NeverReturns
+    $null = Invoke-DevConfigWinGetExe -Arguments @('--version')
+    $script:userGoneFor = 1000
+    try { $null = Invoke-DevConfigWinGetExe -Arguments @('uninstall', 'U.One') -Unelevated 6>$null } catch { Write-Verbose $_.Exception.Message }
+    Assert ($script:sleeps -eq 120) "The user-side call must wait, not $($script:sleeps) seconds."
+    $script:sleeps = 0
+    try { $null = Invoke-DevConfigWinGetExe -Arguments @('uninstall', 'M.One') 6>$null } catch { Write-Verbose $_.Exception.Message }
+    Assert ($script:sleeps -eq 120) "The elevated call must still wait after the user side's ran out, not $($script:sleeps) seconds."
+}
+
+Check 'Only a refusal to start the program counts as a launch failure, not the same Windows code from later' {
+    $refused = [Management.Automation.ApplicationFailedException]::new('Access is denied', [ComponentModel.Win32Exception]::new(5))
+    Assert (Test-DevConfigLaunchFailure -Exception $refused) 'A refused launch must count.'
+    Assert (-not (Test-DevConfigLaunchFailure -Exception ([ComponentModel.Win32Exception]::new(5)))) 'A bare Win32 error from after the start must not count.'
+    Assert (-not (Test-DevConfigLaunchFailure -Exception ([InvalidOperationException]::new('read', [ComponentModel.Win32Exception]::new(2))))) 'A Win32 error inside another error must not count.'
 }
 
 Check 'The wait counts the time its tries take, and no try runs past the limit' {

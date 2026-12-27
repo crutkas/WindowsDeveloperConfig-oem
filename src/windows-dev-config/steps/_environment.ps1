@@ -217,10 +217,13 @@ function Test-DevConfigLaunchFailure {
     param(
         [Parameter(Mandatory)] [Exception] $Exception
     )
+    $launching = $false
     for ($e = $Exception; $null -ne $e; $e = $e.InnerException) {
         if ($e -is [TimeoutException]) { return $false }
         if ($e -is [Management.Automation.CommandNotFoundException]) { return $true }
-        if ($e -is [ComponentModel.Win32Exception] -and $e.NativeErrorCode -in @(2, 3, 5, 1920)) { return $true }
+        # Only Windows' own refusal to start the program; the same codes from anything after the start don't count.
+        if ($e -is [Management.Automation.ApplicationFailedException]) { $launching = $true }
+        if ($launching -and $e -is [ComponentModel.Win32Exception] -and $e.NativeErrorCode -in @(2, 3, 5, 1920)) { return $true }
     }
     return $false
 }
@@ -302,11 +305,13 @@ function Invoke-DevConfigWinGetExe {
         [switch] $Unelevated
     )
     $attempt = @{ Arguments = $Arguments; TimeoutSeconds = $TimeoutSeconds; Unelevated = $Unelevated }
+    # The user's side reports through a task the user controls, so a wait it runs out doesn't stop the elevated side's.
+    $expiredName = if ($Unelevated) { 'DevConfigWinGetUserWaitExpired' } else { 'DevConfigWinGetWaitExpired' }
     $failure = $null
     try {
         $result = Invoke-DevConfigWinGetOnce @attempt
         $Script:DevConfigWinGetStarted = $true
-        $Script:DevConfigWinGetWaitExpired = $false
+        Set-Variable -Name $expiredName -Scope Script -Value $false
         return $result
     } catch {
         if (-not (Test-DevConfigLaunchFailure -Exception $_.Exception)) {
@@ -315,10 +320,10 @@ function Invoke-DevConfigWinGetExe {
         }
         $failure = $_.Exception
     }
-    $expired = (Test-Path Variable:Script:DevConfigWinGetWaitExpired) -and $Script:DevConfigWinGetWaitExpired
+    $expired = [bool](Get-Variable -Name $expiredName -Scope Script -ValueOnly -ErrorAction SilentlyContinue)
     if ($expired -or -not (Test-DevConfigWinGetStartedBefore)) { throw $failure }
     if (-not (Wait-DevConfigWinGet -Reason $failure.Message.Split("`n")[0].Trim() -TimeoutSeconds $WaitSeconds -Unelevated:$Unelevated)) {
-        $Script:DevConfigWinGetWaitExpired = $true
+        Set-Variable -Name $expiredName -Scope Script -Value $true
         throw $failure
     }
     Write-Host "  Retrying: winget $($Arguments -join ' ')" -ForegroundColor DarkGray
