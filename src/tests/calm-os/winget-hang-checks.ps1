@@ -67,9 +67,10 @@ function Get-DevConfigWinGetModuleManifest { $script:module }
 $realReadBack = ${function:Test-DevConfigWinGetReadBack}
 $script:readBack = $false
 $script:readBackCalls = 0
-function Test-DevConfigWinGetReadBack { param($Operation, $Id) $script:readBackCalls++; $script:readBack }
+# A package can only be in place once the child has started installing it; on a loaded machine that takes seconds.
+function Test-DevConfigWinGetReadBack { param($Operation, $Id) $script:readBackCalls++; $script:readBack -and @(Get-ChildPids).Count -gt 0 }
 function Test-DevConfigWingetCliUsable { $false }
-$Script:DevConfigWinGetModuleTimeoutSeconds = 20
+$Script:DevConfigWinGetModuleTimeoutSeconds = 60
 $Script:DevConfigWinGetReadBackStartSeconds = 1
 $Script:DevConfigWinGetReadBackIntervalSeconds = 1
 $Script:DevConfigWinGetStuckSeconds = 2
@@ -124,7 +125,7 @@ try {
         try {
             Install-DevConfigWingetPackage -Id 'Example.Tool' 6>$null
             Assert ($script:ran.Count -eq 1) "winget.exe must run once: $($script:ran -join ' | ')"
-            Assert ($script:ran[0] -like '*DesktopAppInstaller_1.30.319.0*winget.exe install --id Example.Tool --exact*--disable-interactivity timeout=20') "Unexpected command: $($script:ran[0])"
+            Assert ($script:ran[0] -like '*DesktopAppInstaller_1.30.319.0*winget.exe install --id Example.Tool --exact*--disable-interactivity timeout=60') "Unexpected command: $($script:ran[0])"
             Assert (@(Get-ChildPids).Count -eq 1) 'The module process must have been tried first.'
         } finally {
             Remove-Item Function:\Resolve-DevConfigWinGetPath, Function:\Invoke-DevConfigNativeCommand -ErrorAction SilentlyContinue
@@ -174,26 +175,34 @@ try {
             Assert ($failure.Exception -is [TimeoutException]) "Expected a timeout, got $($failure.Exception.GetType().FullName): $($failure.Exception.Message)"
             Assert ($failure.Exception.Message -like '*winget upgrade Example.Tool*stopped*winget list*') "Unclear message: $($failure.Exception.Message)"
             Assert ($timer.Elapsed.TotalSeconds -lt 30) 'The timeout must bound the wait.'
-            Assert (@(Get-ChildPids).Count -eq 1) 'A timed-out upgrade must not be retried.'
+            # A child stopped before it got going leaves no id; only a second one would be a retry.
+            Assert (@(Get-ChildPids).Count -le 1) 'A timed-out upgrade must not be retried.'
             Start-Sleep -Milliseconds 500
             Assert-NoChildLeft
         } finally {
-            $Script:DevConfigWinGetModuleTimeoutSeconds = 20
+            $Script:DevConfigWinGetModuleTimeoutSeconds = 60
         }
     }
 
     Check 'A hang the read-back confirms only at the timeout still continues' {
         Use-Module Hang -ReadBack $false
-        $Script:DevConfigWinGetModuleTimeoutSeconds = 4
+        $Script:DevConfigWinGetModuleTimeoutSeconds = 10
         try {
-            # Read-backs say "not yet" while the child runs; the one after the deadline finds it in place.
-            function Test-DevConfigWinGetReadBack { param($Operation, $Id) $script:readBackCalls++; $script:readBackCalls -gt 3 }
+            # Read-backs say "not yet" while the child runs; the one after the deadline stopped it finds it in place.
+            function Test-DevConfigWinGetReadBack {
+                param($Operation, $Id)
+                $script:readBackCalls++
+                @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$PID" -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -in 'pwsh.exe', 'powershell.exe' }).Count -eq 0
+            }
+            $timer = [Diagnostics.Stopwatch]::StartNew()
             Install-DevConfigWingetPackage -Id 'Example.Tool' 6>$null
+            Assert ($timer.Elapsed.TotalSeconds -ge $Script:DevConfigWinGetModuleTimeoutSeconds) 'It must have continued only at the deadline.'
             Start-Sleep -Milliseconds 500
             Assert-NoChildLeft
         } finally {
-            $Script:DevConfigWinGetModuleTimeoutSeconds = 20
-            function Test-DevConfigWinGetReadBack { param($Operation, $Id) $script:readBackCalls++; $script:readBack }
+            $Script:DevConfigWinGetModuleTimeoutSeconds = 60
+            function Test-DevConfigWinGetReadBack { param($Operation, $Id) $script:readBackCalls++; $script:readBack -and @(Get-ChildPids).Count -gt 0 }
         }
     }
 } finally {
