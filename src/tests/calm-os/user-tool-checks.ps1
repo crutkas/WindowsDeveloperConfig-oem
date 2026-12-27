@@ -15,7 +15,7 @@ function Import-DevConfigSteps {
         'Invoke-DevConfigCleanupCommand', 'Invoke-DevConfigProcess', 'Get-DevConfigRunsForSignedInUser', 'Test-DevConfigIsLocalBuiltInAdministrator', 'Get-DevConfigSessionId', 'Invoke-DevConfigNativeCommand',
         'Reset-DevConfigModulePath', 'Get-DevConfigProgramFilesRoots', 'Test-DevConfigIsAdmin', 'Get-DevConfigPathValue',
         'New-DevConfigUserOutputFile', 'Read-DevConfigUserOutputFile', 'New-DevConfigAdminOnlyFolder', 'Resolve-DevConfigWinGetPath',
-        'Test-DevConfigWinGetStartedBefore', 'Test-DevConfigLaunchFailure', 'Wait-DevConfigWinGetPath', 'Invoke-DevConfigWinGetExe') {
+        'Test-DevConfigWinGetStartedBefore', 'Test-DevConfigLaunchFailure', 'Invoke-DevConfigWinGetOnce', 'Wait-DevConfigWinGet', 'Invoke-DevConfigWinGetExe') {
         Set-Item -Path "Function:\script:$name" -Value (Get-Item "Function:\$name").ScriptBlock
     }
 }
@@ -119,14 +119,24 @@ try {
         $script:fixtureRoot = $root
         function script:Get-DevConfigProgramFilesRoots { , @($script:fixtureRoot) }
         function script:Get-AppxPackage { param($Name) $script:packages }
+        $family = 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe'
         $script:packages = @(
-            [pscustomobject]@{ Version = '9.0.0.0'; InstallLocation = $userCopy }
-            [pscustomobject]@{ Version = '8.0.0.0'; InstallLocation = (Join-Path $root 'WindowsApps\Microsoft.DesktopAppInstaller_x\..\..\Escape') }
-            [pscustomobject]@{ Version = '1.25.0.0'; InstallLocation = $trusted }
+            [pscustomobject]@{ Version = '9.0.0.0'; PackageFamilyName = $family; InstallLocation = $userCopy }
+            [pscustomobject]@{ Version = '8.0.0.0'; PackageFamilyName = $family; InstallLocation = (Join-Path $root 'WindowsApps\Microsoft.DesktopAppInstaller_x\..\..\Escape') }
+            [pscustomobject]@{ Version = '1.25.0.0'; PackageFamilyName = $family; InstallLocation = $trusted }
         )
         $found = Get-DevConfigSystemToolPath -Name 'winget.exe'
         Assert ($found -eq (Join-Path $trusted 'winget.exe')) "Expected the App Installer copy, got $found"
-        $script:packages = @($script:packages | Select-Object -First 2)
+
+        # A package another publisher signs can take App Installer's name, and Windows still installs it under WindowsApps.
+        $impostor = Join-Path $root 'WindowsApps\Microsoft.DesktopAppInstaller_99.0.0.0_x64__0123456789abc'
+        New-Item -ItemType Directory -Path $impostor -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $impostor 'winget.exe'), '')
+        $script:packages = @([pscustomobject]@{ Version = '99.0.0.0'; PackageFamilyName = 'Microsoft.DesktopAppInstaller_0123456789abc'; InstallLocation = $impostor }) + $script:packages
+        $found = Get-DevConfigSystemToolPath -Name 'winget.exe'
+        Assert ($found -eq (Join-Path $trusted 'winget.exe')) "Another publisher's package must be passed over, got $found"
+
+        $script:packages = @($script:packages | Select-Object -First 3)
         Assert ($null -eq (Get-DevConfigSystemToolPath -Name 'winget.exe')) 'A copy outside Program Files\WindowsApps must be refused.'
         Remove-Item Function:\script:Get-AppxPackage
     }
@@ -154,6 +164,13 @@ try {
         $script:found = $null
         Assert ($null -eq (Resolve-DevConfigWinGetPath)) 'Without App Installer there must be no winget.exe, even with one on PATH.'
 
+        # Elevated scripts that never set the flag, such as the AI workload installers, get the same rule.
+        Set-PathFixture -Admin $true -SignedInUser $true -Flag $false
+        function script:Get-DevConfigSystemToolPath { param($Name) $script:found }
+        Assert ($null -eq (Resolve-DevConfigWinGetPath)) 'Elevated without the flag, PATH must still not be searched.'
+        $script:found = $winget
+        Assert ((Resolve-DevConfigWinGetPath) -eq $winget) 'Elevated without the flag, the App Installer copy must be used.'
+        $script:found = $null
         $script:DevConfigWinGetStarted = $false
         $threw = $false
         try { $null = Invoke-DevConfigWinGetExe -Arguments @('--version') } catch [Management.Automation.CommandNotFoundException] { $threw = $true }
@@ -219,6 +236,22 @@ try {
         } else {
             Assert ($exit -eq 0) "The task script failed ($exit): $([IO.File]::ReadAllText($output))"
             Assert ([IO.File]::ReadAllText($output) -match 'cmd-ran') "Expected the .cmd output: $([IO.File]::ReadAllText($output))"
+        }
+    }
+
+    Check 'The task tells a tool that never started from one that started and failed' {
+        $output = Join-Path $work 'launch.txt'
+        $shell = Join-Path $system32 'WindowsPowerShell\v1.0\powershell.exe'
+        $exits = foreach ($case in @(@{ File = 'no-such-devconfig-tool'; Args = @() }, @{ File = 'where.exe'; Args = @('/q', 'no-such-devconfig-tool') })) {
+            [IO.File]::WriteAllText($output, '')
+            $script = Get-DevConfigUnelevatedScript -FilePath $case.File -Arguments $case.Args -OutputPath $output -TimeoutSeconds 60
+            & $shell -NoProfile -NonInteractive -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))) | Out-Null
+            $LASTEXITCODE
+        }
+        if (Test-DevConfigIsAdmin) {
+            Assert (($exits -join ',') -eq '1,1') "From an elevated test shell the guard must refuse both first: $($exits -join ',')"
+        } else {
+            Assert (($exits -join ',') -eq '9009,1') "A missing tool must exit 9009 and a tool's own failure keep its code: $($exits -join ',')"
         }
     }
 

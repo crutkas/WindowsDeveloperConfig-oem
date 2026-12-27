@@ -70,9 +70,11 @@ function Get-DevConfigUnelevatedScript {
     })
     $resetHelper = ${function:Reset-DevConfigModulePath}.ToString()
     $nativeHelper = ${function:Invoke-DevConfigNativeCommand}.ToString()
+    $launchHelper = ${function:Test-DevConfigLaunchFailure}.ToString()
     return @"
 function Reset-DevConfigModulePath { $resetHelper }
 function Invoke-DevConfigNativeCommand { $nativeHelper }
+function Test-DevConfigLaunchFailure { $launchHelper }
 # The file already exists and only its contents may change: the user can't create, delete or replace it.
 function Write-DevConfigTaskOutput([string] `$Text) {
     `$stream = [IO.FileStream]::new('$outputLiteral', [IO.FileMode]::Truncate, [IO.FileAccess]::Write)
@@ -98,6 +100,8 @@ try {
 } catch {
     Write-DevConfigTaskOutput `$_.Exception.Message
     if (`$_.Exception -is [TimeoutException]) { exit 258 }
+    # cmd.exe's code for a command it can't run: the tool never started, so the caller may run it again.
+    if (Test-DevConfigLaunchFailure -Exception `$_.Exception) { exit 9009 }
     exit 1
 }
 "@
@@ -352,7 +356,9 @@ function Get-DevConfigSystemToolPath {
     }
     $roots = @(Get-DevConfigProgramFilesRoots)
     if (Get-Command 'Get-AppxPackage' -ErrorAction SilentlyContinue) {
+        # The family name carries the publisher's hash, so only Microsoft's own App Installer matches it.
         foreach ($package in @(Get-AppxPackage -Name Microsoft.DesktopAppInstaller -ErrorAction SilentlyContinue |
+            Where-Object { $_.PackageFamilyName -eq 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' } |
             Sort-Object { [version]$_.Version } -Descending)) {
             if (-not $package.InstallLocation) { continue }
             $candidate = [IO.Path]::GetFullPath((Join-Path $package.InstallLocation 'winget.exe'))

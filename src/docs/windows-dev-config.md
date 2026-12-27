@@ -17,10 +17,11 @@ without changing the machine; run it in both Windows PowerShell 5.1 and
 PowerShell 7.
 
 `src\tests\calm-os\winget-update-checks.ps1` checks that App Installer updating
-itself mid-run doesn't fail Apply, Check or Uninstall: a winget.exe that can't
-start after it ran earlier waits up to two minutes for the new copy, logs the
-wait, and runs once more; a winget.exe that started is never run again. Run it
-in both Windows PowerShell 5.1 and PowerShell 7.
+itself mid-run doesn't fail Apply, Check or Uninstall, at machine or user
+scope: a winget.exe that can't start after it ran earlier waits up to two
+minutes for the new copy, logs the wait, and runs once more; a winget.exe that
+started is never run again, and after a wait runs out later calls fail without
+waiting. Run it in both Windows PowerShell 5.1 and PowerShell 7.
 
 `src\tests\calm-os\pwsh-discovery-checks.ps1` checks MSI, MSIX, and portable
 PowerShell discovery and handoff without installing software. Run it in both

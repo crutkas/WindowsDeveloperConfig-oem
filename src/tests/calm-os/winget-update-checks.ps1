@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-  Checks that App Installer updating itself during a run doesn't fail Apply, Check or Uninstall. A simulated winget.exe
-  refuses to start, then moves to a new folder; nothing real is installed or removed.
+  Checks that App Installer updating itself during a run doesn't fail Apply, Check or Uninstall, at machine or user scope.
+  A simulated winget.exe refuses to start, then moves to a new folder; nothing real is installed or removed.
 #>
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -40,7 +40,11 @@ function Use-Update([int] $StartsAfter = 1, [int] $GoneFor = 2, [switch] $NeverR
     $script:updating = $false
     $script:lookups = 0
     $script:exitCode = 0
+    $script:timeouts = [Collections.Generic.List[int]]::new()
+    $script:userGoneFor = 0
+    $script:userExitCode = 0
     $Script:DevConfigWinGetStarted = $false
+    $Script:DevConfigWinGetWaitExpired = $false
     Remove-Variable -Name DevConfigWingetAllVersions -Scope Script -ErrorAction SilentlyContinue
 }
 function Resolve-DevConfigWinGetPath {
@@ -57,10 +61,23 @@ function Invoke-DevConfigNativeCommand {
             [ComponentModel.Win32Exception]::new(5))
     }
     $script:runs.Add("$(Split-Path (Split-Path $FilePath -Parent) -Leaf) $($Arguments -join ' ')")
+    $script:timeouts.Add([int]$TimeoutSeconds)
     [pscustomobject]@{ ExitCode = $script:exitCode; Output = '1.30.320' }
 }
 function Start-Sleep { param([int] $Seconds) $script:sleeps += $Seconds }
-function Invoke-DevConfigUserTool { param($Name, $Arguments, $TimeoutSeconds) [pscustomobject]@{ ExitCode = 0; Output = '' } }
+$script:signedIn = $true
+function Test-DevConfigIsAdmin { $true }
+function Test-DevConfigRunsForSignedInUser { $script:signedIn }
+# The per-user task: 9009 while the user's winget.exe can't start, as Get-DevConfigUnelevatedScript reports it.
+function Invoke-DevConfigUserTool {
+    param($Name, $Arguments, $TimeoutSeconds)
+    if ($script:userGoneFor -gt 0) {
+        $script:userGoneFor--
+        return [pscustomobject]@{ ExitCode = 9009; Output = "Program 'winget.exe' failed to run: Access is denied" }
+    }
+    $script:runs.Add("user $($Arguments -join ' ')")
+    [pscustomobject]@{ ExitCode = $script:userExitCode; Output = '' }
+}
 function Get-AppxPackage { @() }
 function Runs([string] $Pattern) { return , @($script:runs | Where-Object { $_ -like $Pattern }) }
 
@@ -96,6 +113,85 @@ Check 'Apply: the read-back after a stuck module install also follows the update
     $null = Invoke-DevConfigWingetCli -Arguments @('--version')
     Assert ((Test-DevConfigWinGetReadBack -Operation Install -Id 'Git.Git' 6>$null) -eq $true) 'The read-back must still answer.'
     Assert ((Runs '*1.30.320.0* list --id Git.Git *').Count -eq 1) "The read-back must run on the new winget.exe: $($script:runs -join ' | ')"
+}
+
+Check 'Uninstall: a user-scope removal that hits the update waits for it, then removes the app once' {
+    Use-Update -StartsAfter 99
+    $null = Invoke-DevConfigWinGetExe -Arguments @('--version')
+    # Two probes fail and the third starts; the removal itself failed before them.
+    $script:userGoneFor = 3
+    $log = Invoke-DevConfigPackageCleanup -Ids @('Git.Git') 6>&1 | Out-String
+    Assert ((Runs 'user uninstall Git.Git * user *').Count -eq 1) "The user-scope removal must run once: $($script:runs -join ' | ')"
+    Assert ((Runs 'user --version').Count -eq 1) "The wait must probe as the user: $($script:runs -join ' | ')"
+    Assert ($log -match 'App Installer may be updating') "The wait must be logged: $log"
+
+    Use-Update -StartsAfter 99
+    $null = Invoke-DevConfigWinGetExe -Arguments @('--version')
+    $script:userExitCode = 1
+    $failure = $null
+    try { $null = Invoke-DevConfigCleanupCommand -FilePath 'winget.exe' -Arguments @('uninstall', 'Git.Git') -Unelevated } catch { $failure = $_ }
+    Assert ($failure -and (Runs 'user uninstall Git.Git').Count -eq 1 -and $script:sleeps -eq 0) "A user-scope winget that started and failed must not be run again: $($script:runs -join ' | ')"
+
+    # Elevated as another account, user scope runs the checked App Installer copy, and it waits for the update the same way.
+    Use-Update -StartsAfter 1
+    $script:signedIn = $false
+    try {
+        $null = Invoke-DevConfigWinGetExe -Arguments @('--version')
+        $null = Invoke-DevConfigCleanupCommand -FilePath 'winget.exe' -Arguments @('uninstall', 'Git.Git', '--scope', 'user') -Unelevated 6>$null
+        Assert ((Runs 'user *').Count -eq 0) "Nothing may run through the per-user task: $($script:runs -join ' | ')"
+        Assert ((Runs '*1.30.320.0* uninstall Git.Git --scope user').Count -eq 1) "The removal must run once, on the new winget.exe: $($script:runs -join ' | ')"
+    } finally {
+        $script:signedIn = $true
+    }
+}
+
+Check 'After a wait runs out, later calls fail at once until winget.exe starts again' {
+    Use-Update -StartsAfter 1 -NeverReturns
+    $null = Invoke-DevConfigWinGetExe -Arguments @('--version')
+    foreach ($id in 'A.One', 'B.Two') {
+        try { $null = Invoke-DevConfigWinGetExe -Arguments @('uninstall', $id) 6>$null } catch { Write-Verbose $_.Exception.Message }
+    }
+    Assert ($script:sleeps -eq 120) "Only the first call may wait, not $($script:sleeps) seconds."
+    $script:neverReturns = $false
+    $result = Invoke-DevConfigWinGetExe -Arguments @('uninstall', 'C.Three') 6>$null
+    Assert ($result.ExitCode -eq 0 -and (Runs '*1.30.320.0* uninstall C.Three').Count -eq 1) "A winget.exe that's back must run: $($script:runs -join ' | ')"
+    $script:neverReturns = $true
+    $script:lookups = 0
+    $script:sleeps = 0
+    try { $null = Invoke-DevConfigWinGetExe -Arguments @('uninstall', 'D.Four') 6>$null } catch { Write-Verbose $_.Exception.Message }
+    Assert ($script:sleeps -eq 120) "Once winget.exe started again, the next failure must wait again, not $($script:sleeps) seconds."
+}
+
+Check 'The wait counts the time its tries take, and no try runs past the limit' {
+    Use-Update -StartsAfter 1 -NeverReturns
+    $Script:DevConfigWinGetStarted = $true
+    $script:probeTimeouts = @()
+    function Invoke-DevConfigWinGetOnce {
+        param($Arguments, $TimeoutSeconds, [switch] $Unelevated)
+        $script:probeTimeouts += $TimeoutSeconds
+        [Threading.Thread]::Sleep(1500)
+        throw [Management.Automation.CommandNotFoundException]::new('gone')
+    }
+    try {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $back = Wait-DevConfigWinGet -Reason 'test' -TimeoutSeconds 4 -PollSeconds 1 6>$null
+        Assert (-not $back) 'winget.exe never came back.'
+        Assert ($timer.Elapsed.TotalSeconds -lt 5.5) "The wait took $([int]$timer.Elapsed.TotalSeconds) seconds."
+        Assert ($script:probeTimeouts.Count -ge 1 -and @($script:probeTimeouts | Where-Object { $_ -gt 3 }).Count -eq 0) "A try may not outlast the limit: $($script:probeTimeouts -join ', ')"
+    } finally {
+        Remove-Item Function:\Invoke-DevConfigWinGetOnce
+    }
+}
+
+Check 'The read-back and the winget.exe fallback go straight to their time-limited command on first use' {
+    Use-Update -StartsAfter 99
+    Assert ((Test-DevConfigWinGetReadBack -Operation Install -Id 'Git.Git') -eq $true) 'The read-back must answer.'
+    $Script:DevConfigWinGetStarted = $false
+    $Script:DevConfigWinGetModuleTimeoutSeconds = 600
+    $result = Invoke-DevConfigWinGetCliFallback -Operation Install -Id 'Git.Git' -Reason 'timed out.' 6>$null
+    Assert ($result.Succeeded()) 'The fallback must install.'
+    Assert ((Runs '* --version').Count -eq 0) "Nothing may run without a time limit first: $($script:runs -join ' | ')"
+    Assert (@($script:timeouts | Where-Object { $_ -le 0 }).Count -eq 0) "Every run must have a time limit: $($script:timeouts -join ', ')"
 }
 
 Check 'A winget.exe that started is never run again, whatever it returned' {

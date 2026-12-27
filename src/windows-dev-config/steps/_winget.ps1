@@ -189,10 +189,12 @@ function Invoke-DevConfigWinGetDeployment {
                 if ($dependencies.Count) { $parameters.DependencyPath = $dependencies }
                 Add-AppxPackage @parameters
             } else {
-                $package = Get-AppxPackage -Name Microsoft.DesktopAppInstaller |
+                # Only Microsoft's own App Installer: the family name carries the publisher's hash.
+                $family = 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe'
+                $package = Get-AppxPackage -Name Microsoft.DesktopAppInstaller | Where-Object PackageFamilyName -eq $family |
                     Sort-Object Version -Descending | Select-Object -First 1
                 if (-not $package) {
-                    $package = Get-AppxPackage -Name Microsoft.DesktopAppInstaller -AllUsers |
+                    $package = Get-AppxPackage -Name Microsoft.DesktopAppInstaller -AllUsers | Where-Object PackageFamilyName -eq $family |
                         Sort-Object Version -Descending | Select-Object -First 1
                 }
                 if (-not $package -or -not $package.InstallLocation) {
@@ -647,7 +649,8 @@ function Test-DevConfigWinGetReadBack {
         [Parameter(Mandatory)] [string] $Id
     )
     try {
-        if (-not (Test-DevConfigWinGetStartedBefore) -and -not (Test-DevConfigWingetCliUsable)) { return $null }
+        # Straight to the bounded command; a winget.exe that doesn't start throws, and the read-back can't tell.
+        if (-not (Test-DevConfigWinGetStartedBefore) -and -not (Resolve-DevConfigWinGetPath)) { return $null }
         $listed = Invoke-DevConfigWinGetExe -TimeoutSeconds 120 `
             -Arguments @('list', '--id', $Id, '--exact', '--source', 'winget', '--accept-source-agreements', '--disable-interactivity')
         if ($listed.ExitCode -eq $Script:DevConfigWingetNotFound) { return $false }
@@ -754,8 +757,9 @@ function Invoke-DevConfigWinGetCliFallback {
         [Parameter(Mandatory)] [string] $Reason
     )
     $verb = if ($Operation -eq 'Install') { 'install' } else { 'upgrade' }
-    if (-not (Test-DevConfigWinGetStartedBefore) -and -not (Test-DevConfigWingetCliUsable)) {
-        throw [InvalidOperationException]::new("The WinGet module process for $verb $Id $Reason, and winget.exe isn't usable.")
+    $unusable = "The WinGet module process for $verb $Id $Reason, and winget.exe isn't usable."
+    if (-not (Test-DevConfigWinGetStartedBefore) -and -not (Resolve-DevConfigWinGetPath)) {
+        throw [InvalidOperationException]::new($unusable)
     }
     Write-Host "  The WinGet module process for $verb $Id $Reason Using winget.exe instead." -ForegroundColor Yellow
     $arguments = if ($Operation -eq 'Install') { Get-DevConfigWingetInstallArguments -Id $Id -DisableInteractivity } else { Get-DevConfigWingetUpgradeArguments -Id $Id -DisableInteractivity }
@@ -764,6 +768,11 @@ function Invoke-DevConfigWinGetCliFallback {
     } catch [TimeoutException] {
         if (Test-DevConfigWinGetReadBack -Operation $Operation -Id $Id) {
             return New-DevConfigWinGetModuleResult -Succeeded $true -Status 'ConfirmedByReadBack'
+        }
+        throw
+    } catch {
+        if (Test-DevConfigLaunchFailure -Exception $_.Exception) {
+            throw [InvalidOperationException]::new("$unusable $($_.Exception.Message)", $_.Exception)
         }
         throw
     }
